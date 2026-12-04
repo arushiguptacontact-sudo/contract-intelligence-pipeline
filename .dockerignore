@@ -1,0 +1,13 @@
+.venv
+.env
+.git
+__pycache__
+.pytest_cache
+.ruff_cache
+data/raw
+data/cache
+data/scanned
+data/logs
+data/contractiq.duckdb*
+reports
+tests

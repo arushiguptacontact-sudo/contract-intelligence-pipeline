@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+data/raw/
+data/cache/
+data/*.duckdb
+data/*.duckdb.wal
+.pytest_cache/
+.ruff_cache/
+
+# local / generated
+data/scanned/
+data/logs/
+.claude/settings.local.json
+.DS_Store
