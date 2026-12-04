@@ -3,43 +3,53 @@
 **Turns commercial contract PDFs into validated, auditable JSON records, and measures how
 accurate those records are field by field against lawyer-labelled ground truth.**
 
-> **Status, 5 Dec 2026: interim.** The pipeline, evaluation harness, API and deployment config are
-> complete and tested. The full benchmark stopped early because the OpenRouter account ran out of
-> credits. The results below come from the runs that finished, and the sample size is shown next to
-> each number. Once credits are topped up, the remaining jobs resume from the cache:
-> `make grid && make report`.
+Benchmark: 324 test runs across 3 LLMs, 4 parsers, and clean vs scanned copies of 50 held-out
+contracts. Every accuracy figure comes with a 95% confidence interval.
+Full results: **[REPORT.md](REPORT.md)**.
 
 ---
 
 ## 1. Executive summary
 
-**The problem.** Contract review is one of the highest-volume document workflows in any company:
-procurement, sales, legal ops and M&A diligence all depend on it. Analysts read contracts to answer
+**The problem.** Contract review is one of the highest-volume document workflows in any company.
+Procurement, sales, legal ops and M&A diligence all rely on it. Analysts read contracts to answer
 the same ~40 questions. Who are the parties? When does it expire? Does it auto-renew? Is liability
-capped? Can it be assigned? This project automates that read-out and, just as important,
-**measures how much of the output can be trusted**.
+capped? Can it be assigned? This project automates that read-out and, just as importantly,
+**measures how far the output can be trusted.**
 
 **What was built.**
 - A production-shaped pipeline: parse → extract → validate → score → store → serve.
-- It supports four interchangeable parsers and any LLM available on OpenRouter.
-- Every answer comes with verbatim supporting quotes, and those quotes are automatically checked
+- Four interchangeable parsers and any LLM available on OpenRouter.
+- Every answer comes with verbatim supporting quotes, and each quote is automatically checked
   against the source document.
 
-**Key findings so far.**
+### Key findings
 
 | # | Finding | Evidence |
 |---|---|---|
-| 1 | **The cheapest model matched the most expensive one on quality, at about 10% of the cost.** DeepSeek v4.1 Flash scored macro-F1 0.720 for $0.008 per contract. Claude Sonnet 5.5 scored 0.714 for $0.088. | Same 19 test contracts, same parser (§4.1) |
-| 2 | **Accuracy depends on what kind of field is extracted.** Jurisdiction and party names are close to solved (F1 0.95–0.97). Yes/no clause detection is the weakest group (F1 0.83), and it fails mostly by **over-flagging**: precision 0.78 against recall 0.88. | 36 test contracts (§4.2) |
-| 3 | **Weak spots are specific and fixable.** Volume Restriction (F1 0.22) and Competitive Restriction Exception (precision 0.47) are confused with neighbouring concepts. Expiration Date (recall 0.59) fails when the end date has to be *computed* from a term length. | §4.3 |
-| 4 | **The validation layer catches real failures.** 100% of test outputs are schema-valid: 90% on the first pass, the rest after automated repair, and no record lost a field. Only 0.24% of quoted excerpts could not be found in the source. | 89 test runs (§5) |
-| 5 | **Not every vendor supports guaranteed-schema output.** Through OpenRouter, Claude Sonnet 5.5 had no provider that accepts strict JSON-schema mode. The pipeline detected this and fell back automatically on every call. | §5 |
-| 6 | **The public benchmark is cleaner than real company intake.** 507 of CUAD's 510 PDFs are digitally generated, so parser choice hardly matters on them. To test the realistic case, the pipeline creates degraded "scanned" copies. | §3 |
+| 1 | **Paying 12× more for a premium model bought no accuracy.** DeepSeek v4.1 Flash, Gemini 3.7 Flash and Claude Sonnet 5.5 are statistically tied (macro-F1 0.781–0.788). Cost per contract is $0.009, $0.035 and $0.103 respectively. | 49 contracts. Sonnet − DeepSeek = −0.001 (95% CI −0.027 to +0.031) |
+| 2 | **On born-digital PDFs, the free parser is as good as the paid ones.** pypdf, Docling and LlamaParse score 0.783–0.785. LlamaParse adds $0.096 per contract for no gain. | 50 contracts. LlamaParse − pypdf = +0.000 (CI −0.013 to +0.015) |
+| 3 | **On scans, parser choice decides everything.** pypdf drops to **F1 0.000**. Multimodal (a vision LLM reading page images) keeps almost all its accuracy: 0.797 vs 0.806 clean, at $0.022 per contract. LlamaParse is similar (0.782) at about 3× the cost. Docling (local OCR) loses the most (0.742) and is the slowest (97 s per contract), but it never sends data off the machine. | 15 contracts, clean vs synthetic scan |
+| 4 | **A valid schema doesn't mean a correct record.** On scanned PDFs, pypdf extracts no text. The model correctly returns an all-empty record, and **93% of those records pass validation**. Without a parse-quality gate, a failed parse looks like a clean contract with no clauses. | §4.3 |
+| 5 | **Accuracy depends heavily on the type of field.** Jurisdiction (0.96) and party/title entities (0.94) are close to solved. Dates (0.83–0.88) are good. Yes/no clause detection is the weakest group (0.81–0.83), and its errors are mostly **false positives**. | 49 contracts, all 3 models |
+| 6 | **Eight fields need human review.** Volume Restriction, No-Solicit of Customers, Competitive Restriction Exception, IP Ownership Assignment, Uncapped Liability, Expiration Date, Post-Termination Services and Non-Compete all score F1 below 0.76. | §4.4 |
+| 7 | **The validation layer catches every failure it was designed for.** 86% of outputs are valid on the first pass and 14% are repaired automatically. No record lost a field, and only **0.48%** of 6,230 quoted excerpts couldn't be found in the source. | 324 test runs (§5) |
+| 8 | **Strict schema mode isn't available for every model.** Through OpenRouter, no provider supports strict JSON-schema output for Claude Sonnet 5.5. The pipeline detected this on all 49 Claude runs and fell back to JSON mode automatically, with no loss of accuracy. | §5 |
 
-**Recommendation (interim).** Use the low-cost model as the default extractor for born-digital
-contracts. Send the known-weak fields (§4.3) and anything flagged by validation to human review.
-Do not choose a premium model on reputation: on this task it did not earn its 10× price.
-Revisit this once the full benchmark, including scanned documents, finishes.
+### Recommendation
+
+1. **Route documents by text-layer quality.**
+   - Born-digital PDFs go to **pypdf**, which is free and takes about a second.
+   - Scans go to the **multimodal parser** (about $0.013 per contract to parse).
+   - Where contracts must not leave your own infrastructure, use **Docling** for scans instead,
+     and accept roughly 5 points less F1.
+2. **Use the low-cost extraction model** (DeepSeek v4.1 Flash) by default. At 100,000 contracts a
+   year that is about **$900 instead of $10,300** in model spend, with the same measured accuracy.
+3. **Accept the strong fields automatically.** Send the eight weak fields, and any record flagged
+   by validation or grounding, to a reviewer. Each answer carries its supporting quote, so
+   checking one takes seconds.
+4. **Gate on parse quality**, not only on schema validity (finding 4). The API already does this:
+   an upload with no usable text is rejected with HTTP 422.
 
 ---
 
@@ -50,159 +60,205 @@ flowchart LR
     A[Contract PDF] --> B{Parser}
     B -->|born-digital| B1[pypdf<br/>text layer, free]
     B -->|layout / OCR| B2[Docling<br/>local, no API cost]
-    B -->|hosted| B3[LlamaParse<br/>per-page fee]
+    B -->|hosted| B3[LlamaParse v2<br/>per-page credits]
     B -->|vision LLM| B4[Multimodal<br/>page images to text]
     B1 & B2 & B3 & B4 --> C[LLM extraction<br/>OpenRouter, strict JSON schema<br/>41 fields + verbatim quotes]
     C --> D[Validation<br/>semantic rules, repair loop,<br/>field salvage, grounding check]
     D --> E[(DuckDB<br/>runs, scores,<br/>validation events)]
     D --> F[FastAPI<br/>POST /extract]
-    E --> G[Evaluation report<br/>P / R / F1 per field]
+    E --> G[Evaluation report<br/>P / R / F1 + bootstrap CIs]
     C -.traces.-> H[Arize]
 ```
 
 | Stage | What happens | Why it matters |
 |---|---|---|
-| **Parse** | The PDF becomes text through one of four parsers behind a common interface. Results are cached by file hash. | Lets cost and quality be compared like for like. |
-| **Extract** | One LLM call returns all 41 fields in a fixed JSON schema. Every answer includes verbatim quotes. | Structured output that a database can ingest, and evidence a reviewer can check. |
-| **Validate** | Business rules the schema can't express are enforced. Failures are sent back to the model to fix. Unfixable fields are blanked and flagged, not dropped. | Bad output never silently reaches downstream systems. |
-| **Score** | Each field is compared with CUAD's lawyer labels. | Quality is a measured number, not an impression. |
+| **Parse** | The PDF becomes text through one of four parsers behind a common interface. Results are cached by file hash. | Cost and quality can be compared like for like. |
+| **Extract** | One LLM call returns all 41 fields in a fixed JSON schema, with verbatim quotes for every answer. | Structured output ready for a database, plus evidence a reviewer can check. |
+| **Validate** | Enforces business rules the schema can't express. Failures go back to the model to fix. Fields that can't be fixed are blanked and flagged rather than dropped. | Bad output never silently reaches downstream systems. |
+| **Score** | Each field is compared with CUAD's lawyer labels. Confidence intervals come from a document-level bootstrap. | Quality is a measured number with error bars, not an impression. |
 | **Store / serve** | Everything is written to DuckDB. A FastAPI service exposes extraction and metrics. | Results can be audited, queried and deployed. |
 
 ---
 
 ## 3. Data: what was chosen and why
 
-**Dataset:** [CUAD v1](https://www.atticusprojectai.org/cuad) is 510 real commercial contracts from
-SEC EDGAR filings. Each one has been annotated by legal experts for 41 categories: about 13,000
-labels, covering 25 contract types (licence, supply, distribution, franchise and others).
+**Dataset:** [CUAD v1](https://www.atticusprojectai.org/cuad). It contains 510 real commercial
+contracts from SEC EDGAR filings, annotated by legal experts for 41 categories (about 13,000
+labels) across 25 contract types.
 
 **Why CUAD:** it comes with expert ground truth, so accuracy can be measured from day one. The
-contracts are real-world, long (median 11 pages, up to 154) and varied.
+contracts are real, long (median 11 pages, up to 154) and varied.
 
-**Selection (60 contracts, stratified, not random):**
+**Selection.** 60 contracts were chosen by stratified sampling, not at random:
 
 | Dimension | How it was used |
 |---|---|
 | Contract type | All 25 CUAD contract families are represented. |
-| Length | 18 short (<10 pages), 25 medium (10–30), 17 long (>30). |
-| Text-layer quality | Every one of the 510 PDFs was profiled. Weak or mixed text layers were over-sampled to about 40% of the selection. |
-| Split | **50 test / 10 dev.** Prompts were tuned only on dev. Every number in this README is from **test**. |
+| Length | Test split: 15 short (under 10 pages), 22 medium (10–30), 13 long (over 30). |
+| Text-layer quality | All 510 PDFs were profiled. Weak or mixed text layers were over-sampled to about 40% of the selection. |
+| Split | **50 test / 10 dev.** Prompts were tuned on dev only. Every number in this README comes from **test**. |
 
-**Finding: the benchmark is too clean.** Profiling showed a median of 2,750 characters of
-embedded text per page; only 3 of 510 PDFs have a weak text layer. Real company intake
-(faxes, photocopies, phone scans) looks nothing like that. To test the case that matters, the
-pipeline makes a **synthetic scanned copy** of 18 contracts: rasterised at 150 dpi, skewed ±1.2°,
-blurred, speckled, JPEG-compressed, with the text layer removed (`data/degrade.py`). The labels stay
-the same, so any drop in accuracy on these copies is caused by parsing alone.
+**The benchmark is too clean, so a messy version was added.** Profiling found a median of 2,750
+characters of embedded text per page; only 3 of 510 PDFs have a weak text layer. Real company
+intake (faxes, photocopies, phone scans) looks very different. To test that case, the pipeline
+makes a **synthetic scanned copy** of 18 contracts (`data/degrade.py`):
+- rasterised at 150 dpi and skewed by up to ±1.2°
+- blurred, speckled and JPEG-compressed
+- text layer removed
+
+The labels don't change, so any drop in accuracy on a scanned copy comes from parsing alone.
 
 ---
 
-## 4. Results (interim)
+## 4. Results
 
-### 4.1 Model comparison: quality vs cost
+The benchmark was run as three experiments. Each one compares configurations on **the same set of
+documents**.
 
-All three models were run on the **same 19 test contracts**, with the same parser (pypdf) and the
-same prompt.
+### 4.1 Model choice
 
-| Model | Tier | Macro-F1 | Precision | Recall | Cost / contract | Latency | Valid on 1st pass |
+Parser: pypdf. 49 test contracts completed by all three models.
+
+| Model | Tier | Macro-F1 (95% CI) | Precision | Recall | Cost / contract | Latency | Valid on 1st pass |
 |---|---|---|---|---|---|---|---|
-| DeepSeek v4.1 Flash | budget | **0.720** | 0.837 | 0.883 | **$0.008** | 54 s | 79% |
-| Claude Sonnet 5.5 | premium | 0.714 | **0.866** | 0.883 | $0.088 | **16 s** | 89% |
-| Gemini 3.7 Flash | mid | 0.691 | 0.831 | 0.880 | $0.031 | 31 s | **100%** |
+| DeepSeek v4.1 Flash | budget | **0.788** (0.729–0.815) | 0.839 | 0.884 | **$0.009** | 48 s | 80% |
+| Claude Sonnet 5.5 | premium | 0.786 (0.727–0.821) | **0.862** | 0.888 | $0.103 | **18 s** | 90% |
+| Gemini 3.7 Flash | mid | 0.781 (0.720–0.809) | 0.835 | **0.889** | $0.035 | 34 s | **100%** |
+
+![Model choice](reports/e1_models.png)
 
 How to read this:
-- **Quality is a statistical tie.** On 19 contracts, a 0.03 difference in macro-F1 is within noise.
-- **Cost is not a tie.** The premium model costs 10× more. At 100,000 contracts a year that is
-  roughly **$800 vs $8,800** in model spend.
-- **The premium model buys speed and precision.** It is 3× faster and makes fewer false flags.
-  That matters for interactive use, not for batch processing.
-- Macro-F1 (the mean over fields) is lower than micro precision and recall because rare fields with
-  few examples pull the average down. That is intentional, so weak fields can't hide.
+- **Accuracy is a tie.** The paired differences are within ±0.03, and every interval includes 0.
+- **Cost is not a tie.** The premium model costs 12× as much as the budget one.
+- **What the premium model does buy:**
+  - **Speed:** it is 2.7× faster, which matters for interactive use.
+  - **Precision:** it makes slightly fewer false flags.
 
-### 4.2 Accuracy by field type
+  Neither benefit matters much for batch processing.
+- **Why macro-F1 is lower than precision and recall:** macro-F1 averages over the 41 fields, and
+  rare fields with few examples pull the average down. That is deliberate, so weak fields can't
+  hide behind common ones.
 
-Budget model, **36 test contracts**.
+### 4.2 Parser choice on born-digital PDFs
 
-| Field type | Example fields | F1 | Precision | Recall | Read-out |
+Extraction model: DeepSeek v4.1 Flash. All 50 test contracts.
+
+| Parser | Macro-F1 (95% CI) | Parse cost / contract | Total cost / contract | Latency |
+|---|---|---|---|---|
+| pypdf (text layer) | 0.784 (0.726–0.809) | $0.0001 | **$0.009** | 48 s |
+| Docling (local layout + OCR) | 0.783 (0.723–0.811) | $0.003 (est. compute) | $0.011 | 59 s |
+| LlamaParse v2 (cost-effective tier) | 0.785 (0.725–0.811) | $0.096 | $0.105 | 47 s |
+
+When a PDF already has a good text layer, no parser improves on reading it directly. LlamaParse
+makes each contract **12× more expensive for +0.000 F1**.
+
+### 4.3 Robustness to scanned documents
+
+Extraction model: DeepSeek v4.1 Flash. The same 15 contracts, clean vs scanned copy.
+
+| Parser | Clean F1 | Scanned F1 | Change | Cost / scanned contract | Latency (scanned) | Data leaves premises? |
+|---|---|---|---|---|---|---|
+| pypdf | 0.784 | **0.000** | −0.784 | $0.001 | 5 s | no |
+| Docling | 0.770 | 0.742 | −0.026 | $0.017 (est.) | 97 s | **no** |
+| LlamaParse | 0.803 | 0.782 | −0.012 | $0.062 | 50 s | yes |
+| Multimodal | 0.806 | **0.797** | **−0.010** | $0.022 | 46 s | yes |
+
+![Scan robustness](reports/e3_scans.png)
+
+- **Multimodal and LlamaParse are equally accurate on scans** (paired difference +0.005, CI −0.033
+  to +0.039). Multimodal costs about a third as much.
+- **Multimodal vs Docling on scans:** +0.045, CI −0.010 to +0.096. This points to multimodal being
+  better but isn't conclusive with 15 contracts.
+- **The silent-failure risk:** on scans, pypdf produced empty records that were 93% schema-valid.
+  This is the strongest argument for a parse-quality gate in production.
+
+### 4.4 Accuracy by field type and category
+
+![Field types](reports/field_types.png)
+
+| Field type | Example fields | DeepSeek | Gemini | Claude | Operational read-out |
 |---|---|---|---|---|---|
-| Jurisdiction | Governing law | **0.97** | 1.00 | 0.93 | Production-ready |
-| Entity | Document name, parties | **0.95** | 0.96 | 0.95 | Production-ready |
-| Duration | Renewal term, notice period | 0.87 | 0.83 | 0.91 | Good; spot-check |
-| Date | Agreement, effective and expiration dates | 0.83 | 0.88 | 0.78 | Misses computed dates |
-| Clause (yes/no) | 33 legal provisions | 0.83 | 0.78 | 0.88 | Over-flags; needs review |
+| Jurisdiction | Governing law | 0.96 | 0.96 | 0.96 | Auto-accept |
+| Entity | Document name, parties | 0.95 | 0.95 | 0.94 | Auto-accept |
+| Duration | Renewal term, notice period | 0.89 | 0.95 | 0.95 | Auto-accept; spot-check |
+| Date | Agreement, effective and expiration dates | 0.83 | 0.86 | 0.88 | Review expiration dates |
+| Clause (yes/no) | 33 legal provisions | 0.82 | 0.81 | 0.83 | Review weak clauses |
 
-### 4.3 Where the model is strong and where it is weak
-
-Budget model, 36 test contracts. Only fields with at least 5 positive examples are shown.
+Results for the budget model, on fields with at least 5 contracts where the clause exists:
 
 | Strongest fields | F1 | | Weakest fields | F1 | Failure mode |
 |---|---|---|---|---|---|
-| Anti-Assignment (n=28) | 1.00 | | Volume Restriction (n=5) | 0.22 | Confused with minimum-purchase commitments |
-| Document Name (n=36) | 1.00 | | Uncapped Liability (n=6) | 0.63 | Over-flagged (precision 0.50); confused with a liability *cap* |
-| ROFR / ROFO / ROFN (n=6) | 1.00 | | Expiration Date (n=32) | 0.64 | Recall 0.59: fails when the end date must be computed from a term |
-| No-Solicit of Employees (n=7) | 1.00 | | Competitive Restriction Exception (n=8) | 0.64 | Over-flagged (precision 0.47) |
-| Governing Law (n=30) | 0.97 | | Non-Compete (n=13) | 0.72 | Mixed errors |
+| Anti-Assignment (n=39) | 1.00 | | Volume Restriction (n=5) | 0.18 | Low precision and recall (0.17 / 0.20); very rare category |
+| Document Name (n=49) | 1.00 | | No-Solicit of Customers (n=5) | 0.55 | Mixed errors; very rare category |
+| Insurance (n=14) | 0.97 | | Competitive Restriction Exception (n=10) | 0.61 | Over-flagged (precision 0.43, recall 1.00) |
+| Audit Rights (n=27) | 0.96 | | IP Ownership Assignment (n=12) | 0.64 | Mixed errors |
+| Governing Law (n=43) | 0.96 | | Uncapped Liability (n=9) | 0.64 | Over-flagged (precision 0.50); confused with a liability cap |
+| No-Solicit of Employees (n=9) | 0.95 | | Expiration Date (n=43) | 0.71 | Misses end dates that must be computed from a term length |
+| Agreement Date (n=47) | 0.95 | | Post-Termination Services (n=22) | 0.75 | Over-flagged; quotes often don't match the lawyers' spans (evidence precision 0.31) |
+| Parties (n=49) | 0.93 | | Non-Compete (n=15) | 0.76 | Mixed errors |
 
-**What this means operationally:** route these five weak fields to a human reviewer, or add a
-targeted second pass for them. Accept the strong fields automatically.
-
-### 4.4 Parser comparison (pending)
-
-The parser comparison covers pypdf, Docling, LlamaParse and multimodal, on original vs scanned
-copies. It is queued but did not start before credits ran out. All four parsers are implemented and
-smoke-tested. On a synthetic scan, pypdf recovers **0 characters** and Docling OCR recovers the full
-page. This experiment answers the OCR-vs-multimodal cost/quality question, and its results will
-appear in [REPORT.md](REPORT.md).
+The full 41-field × 5-configuration heatmap is in [REPORT.md §5](REPORT.md). It shows that the
+weak fields are weak **for every model and every parser**. The problem is how the categories are
+defined, not which model is used, so a targeted second pass will help more than a bigger model.
 
 ### 4.5 Effect of prompt tuning
 
-On the dev split only: adding explicit annotation conventions for the six most-confused categories
-raised micro-F1 from **0.851 to 0.884** (recall 0.86 → 0.90) and removed all partial records.
-Every run stores a `PROMPT_VERSION`, so before/after comparisons stay reproducible.
+This was measured on the dev split only. Adding explicit annotation conventions for the six
+most-confused categories raised micro-F1 from **0.851 to 0.884** (recall 0.86 → 0.90) and removed
+all partial records. Every run stores a `PROMPT_VERSION`, so before/after comparisons can be
+reproduced.
 
 ---
 
 ## 5. Data quality and schema validation
 
-LLM output is untrusted input, so it passes through five layers before anything is stored:
+LLM output is treated as untrusted input. It passes through five layers before anything is
+stored. The last column covers all 324 test runs.
 
-| Layer | Check | On failure | Observed (89 test runs) |
+| Layer | Check | On failure | Observed |
 |---|---|---|---|
-| 1. Structured output | The provider enforces the JSON schema (strict mode). | Fall back to JSON mode with the schema in the prompt. | Fallback needed on 100% of Claude calls (no provider supports strict mode for that model) |
-| 2. Semantic rules | Real ISO dates; "present" requires a quote; "absent" forbids one; value and unit agree; at least 2 parties. | Errors are sent back to the model. | Caught on 10% of runs |
-| 3. Repair loop | Up to 2 correction rounds. Truncated output is not replayed; the task is restated with tighter limits. | Move to salvage. | **All** caught errors repaired |
-| 4. Field salvage | Each field is validated on its own. | That field is blanked and flagged; the other 40 are kept. | 0 records needed salvage |
-| 5. Grounding | Every "verbatim" quote is fuzzy-searched in the source. | Quote is flagged as ungrounded. | **0.24%** of quotes ungrounded |
+| 1. Structured output | The provider enforces the JSON schema (strict mode). | Fall back to JSON mode with the schema in the prompt. | Needed on **49/49 Claude runs** (no OpenRouter provider supports strict mode for that model) |
+| 2. Semantic rules | ISO dates are real; "present" requires a quote; "absent" forbids one; value and unit agree; at least two parties. | Errors are sent back to the model. | Triggered on 14% of runs; **duration fields cause most of them** (value without a unit, or the reverse) |
+| 3. Repair loop | Up to 2 correction rounds. Truncated output is not replayed; the task is restated with tighter limits instead. | Move to salvage. | **100%** of triggered errors repaired |
+| 4. Field salvage | Each field is validated on its own. | That field is blanked and flagged; the other 40 are kept. | 0 records needed it |
+| 5. Grounding | Every "verbatim" quote is fuzzy-searched in the source text. | The quote is flagged as ungrounded. | **0.48%** of 6,230 quotes ungrounded |
 
-Every validation event is logged with its run, attempt, stage and field in the
-`validation_events` table. That gives a full audit trail of what was corrected and why.
+Every event is logged in the `validation_events` table with its run, attempt, stage and field.
+That gives a complete audit trail of what was corrected and why.
+
+**Lesson learned (finding 4):** schema validation checks the *form* of an answer, not whether the
+input was usable. A production deployment also needs an input-quality gate based on characters of
+text per page. The API enforces one.
 
 ---
 
 ## 6. How accuracy is measured
 
-- **Unit of measurement:** one field in one contract. Results roll up into per-field precision,
-  recall and F1, then into field type, model, parser and document type.
-- **Counting:** standard information-extraction rules.
-  - TP: the value is correct.
-  - FP: a value was given but it is wrong, or the field doesn't exist.
-  - FN: the field exists but was missed or wrong.
+- **Unit of measurement:** one field in one contract. Results are rolled up into per-field
+  precision, recall and F1, then by field type, model, parser and document type.
+- **Counting rules:**
+  - **TP** (true positive): the value is correct.
+  - **FP** (false positive): a value was given but is wrong, or the field doesn't exist.
+  - **FN** (false negative): the field exists but was missed or wrong.
   - A wrong answer therefore counts **against both precision and recall**.
-- **Matching rules by type:**
+- **Matching rules by field type:**
 
 | Type | Rule |
 |---|---|
-| Clause | Present / absent vs the lawyer label |
+| Clause | Present/absent compared with the lawyer label |
 | Date | Compared only on the parts the annotator could determine (e.g. year-only labels) |
 | Duration | Converted to days with ±4% tolerance ("12 months" = "1 year") |
 | Jurisdiction | Normalised name containment ("State of New York" = "New York") |
 | Parties | One-to-one fuzzy matching, scored per party |
 | Evidence | Quote overlaps a labelled span (token Jaccard ≥ 0.5, the CUAD paper's threshold) |
 
-- **Sanity check on the scorer:** feeding the lawyer labels in as predictions scores
-  **macro-F1 0.998** over all 510 contracts. The remaining 0.2% is noise in the labels themselves
-  (e.g. dates annotated as `[]/[]/[]`).
-- **Leakage control:** prompts are tuned on dev only. Test results are never used for tuning.
+- **Uncertainty:** 95% confidence intervals come from a document-level bootstrap (2,000
+  resamples, resampling whole contracts). Comparisons between configurations reuse the same
+  resampled contracts for both sides (paired differences). See `eval/stats.py`.
+- **Scorer sanity check:** feeding the lawyer labels back in as predictions scores **macro-F1
+  0.998** over all 510 contracts. The remaining 0.2% is noise in the labels themselves (e.g. dates
+  annotated as `[]/[]/[]`).
+- **Leakage control:** prompts were tuned on dev only. Test results were never used for tuning.
 
 ---
 
@@ -210,18 +266,23 @@ Every validation event is logged with its run, attempt, stage and field in the
 
 | Component | Unit cost (measured) | Notes |
 |---|---|---|
-| Extraction, budget model | $0.008 / contract | Real spend reported by OpenRouter (`usage.cost`), not estimated |
-| Extraction, premium model | $0.088 / contract | |
-| pypdf parsing | ≈ $0 | Milliseconds |
-| Docling parsing | compute only | Charged at estimated Cloud Run CPU rates so it sits on the same $ axis |
-| LlamaParse | per page | Configurable (`LLAMAPARSE_USD_PER_PAGE`) |
-| **Benchmark spend to date** | **≈ $3.50** | Dev tuning plus 99 test runs |
+| Extraction, budget model | $0.009 / contract | Real spend reported by OpenRouter (`usage.cost`) |
+| Extraction, premium model | $0.103 / contract | |
+| pypdf | ≈ $0 | About 1 s per contract |
+| Docling | ≈ $0.003 / contract (clean), $0.007 (scanned) | Estimated compute at Cloud Run CPU rates |
+| LlamaParse v2, cost-effective tier | $0.0045 / page | 3 credits/page at $1.50 per 1,000 credits |
+| Multimodal parsing | ≈ $0.0011 / page | Gemini 3.1 Flash Lite reading page images |
+| **Total benchmark spend** | **$9.25 OpenRouter + $5.61 LlamaCloud** | Includes dev tuning and prompt v1 runs |
 
 Controls:
-- **Hard spend cap per run.** `CIQ_MAX_SPEND_USD` stops the run before the budget is exceeded.
-- **Result caching.** Nothing is re-billed: results are keyed by document, parser, model and prompt
-  version.
-- **Retries limited to transient errors.** Only rate limits and 5xx responses are retried.
+- **Spend cap per run.** A hard cap (`CIQ_MAX_SPEND_USD`) stops a run before it exceeds its
+  budget.
+- **Results are cached.** Each result is keyed by document, parser, model and prompt version, so
+  nothing is billed twice.
+- **Limited retries.** Only transient errors are retried: rate limits and 5xx responses.
+- **Watch provider limits.** OpenRouter holds credit for requests still in flight. With 6–8
+  parallel calls, a per-key spending limit tripped before the account balance ran out.
+  Concurrency should be sized against the key limit, not just the balance.
 
 ---
 
@@ -229,12 +290,13 @@ Controls:
 
 | Area | Position |
 |---|---|
-| **Sample size** | Interim model comparison uses n=19 contracts with no confidence intervals. Treat differences under ~0.05 F1 as ties. The full run (n=50) and bootstrap intervals are next. |
-| **Synthetic scans** | Simulated degradation is a stand-in for real scans, not a replacement. Validate on a sample of real intake before production. |
-| **Label noise** | CUAD labels are expert-made but imperfect. The scorer's own ceiling is 0.998. |
-| **Data privacy** | Through OpenRouter, contract text is sent to third-party model providers. For confidential material: use providers with zero data retention (OpenRouter supports this per request), or keep parsing local (Docling) and use a self-hosted model. |
-| **Human in the loop** | The system *assists* review. Weak fields (§4.3) and any flagged record should go to a reviewer. Quotes are provided so verification takes seconds. |
-| **Non-determinism** | Temperature is 0, but provider-side variation still exists. Benchmarks record model, provider routing and prompt version for reproducibility. |
+| **Sample size** | E1 and E2 use about 50 contracts; E3 uses 15. Confidence intervals are reported throughout. Differences smaller than about 0.03 F1 (E1/E2) or 0.05 (E3) should be read as ties. |
+| **Synthetic scans** | Simulated degradation stands in for real scans; it doesn't replace them. Validate on a sample of real intake before relying on the scan results. |
+| **Completeness** | Claude Sonnet finished 49 of 50 test contracts before the spend cap; E1 uses those 49 for all models. Multimodal was run on the 15-contract scanned subset only, to stay within budget. |
+| **Label noise** | CUAD labels are expert-made but imperfect. The scorer's own ceiling is 0.998. Some categories have very few positive examples (e.g. Price Restrictions n=1), so their per-field F1 is unstable. |
+| **Data privacy** | With OpenRouter, contract text goes to third-party model providers. For confidential material, either request zero data retention (OpenRouter supports this per request) or keep the whole path local: Docling plus a self-hosted model. |
+| **Human in the loop** | The system *assists* review. The weak fields (§4.4) and any flagged record should go to a reviewer. Supporting quotes make verification quick. |
+| **Non-determinism** | Temperature is 0, but providers still vary. Runs record the model, schema mode and prompt version for reproducibility. |
 | **Observability** | Every LLM call is traced to Arize with prompt, output, tokens, cost and document metadata, so failures can be sliced by model, parser and document. |
 
 ---
@@ -242,13 +304,13 @@ Controls:
 ## 9. Running it
 
 ```bash
-make setup          # Python venv + dependencies
+make setup              # Python venv + dependencies
 cp .env.example .env    # add OPENROUTER_API_KEY (LlamaParse and Arize keys optional)
-make data           # download CUAD, profile 510 PDFs, select 60, create scanned copies
-make dev            # tune on 10 dev contracts (~$0.10)
-make grid           # full benchmark (resumes; capped spend)
-make report         # writes REPORT.md + charts
-make test           # 31 automated tests, no network or spend
+make data               # download CUAD, profile 510 PDFs, select 60, create scanned copies
+make dev                # tune on 10 dev contracts (~$0.10)
+make grid               # full benchmark (resumes from cache; capped spend)
+make report             # writes REPORT.md + charts
+make test               # 31 automated tests, no network or spend
 ```
 
 **API:**
@@ -263,13 +325,13 @@ curl -F file=@contract.pdf "localhost:8080/extract?parser=pypdf"
 | `POST /extract?parser=&model=` | The structured record, cost, validation status, repair events and ungrounded fields |
 | `GET /documents/{run_id}` | A stored run, for audit |
 | `GET /metrics` | Benchmark accuracy per configuration and field type |
-| `GET /healthz` | Liveness and prompt version |
+| `GET /healthz` | Liveness check and prompt version |
 
-**Deploy to Google Cloud Run:** `make deploy PROJECT=<gcp-project>`.
+**Deploy to Google Cloud Run:** run `make deploy PROJECT=<gcp-project>`.
 - The container is slim; the 2 GB local OCR engine is opt-in.
-- It runs private by default.
+- It is private by default.
 - API keys come from Secret Manager.
-- A snapshot of the benchmark results is baked into the image for `/metrics`.
+- A snapshot of the benchmark results is baked into the image to serve `/metrics`.
 
 ---
 
@@ -277,25 +339,26 @@ curl -F file=@contract.pdf "localhost:8080/extract?parser=pypdf"
 
 | Path | Purpose |
 |---|---|
-| `src/contractiq/data/` | CUAD download and label loading; stratified selection; synthetic scans |
-| `src/contractiq/parsing/` | pypdf, Docling, LlamaParse and multimodal parsers, with cache |
+| `src/contractiq/data/` | CUAD download and label loading, stratified selection, synthetic scans |
+| `src/contractiq/parsing/` | pypdf, Docling, LlamaParse v2 and multimodal parsers, with cache |
 | `src/contractiq/schema/contract.py` | The 41-field output schema and business-rule validators |
 | `src/contractiq/extraction/` | OpenRouter client (cost capture, retries, spend cap) and the validation strategy |
-| `src/contractiq/eval/` | Normalisation, scoring, gold-label sanity check |
+| `src/contractiq/eval/` | Normalisation, scoring, bootstrap statistics, gold-label sanity check |
 | `src/contractiq/store/db.py` | DuckDB tables and analytics views |
 | `src/contractiq/api/main.py` | FastAPI service |
-| `src/contractiq/report.py` | Generates REPORT.md and charts |
-| `scripts/run_grid.sh` | The exact benchmark that was run |
+| `src/contractiq/report.py` | Generates REPORT.md and the charts |
+| `scripts/run_grid.sh`, `scripts/run_grid_finish.sh` | The exact benchmark that was run |
 | `tests/` | Schema, scoring, normalisation and API tests |
 
 ---
 
 ## 11. Next steps
 
-1. **Finish the benchmark:** model comparison on all 50 test contracts, and the parser comparison
-   on clean vs scanned copies. Add bootstrap confidence intervals.
-2. **Targeted second pass** on the five weak fields: a narrower prompt per field, rerun only where
-   the first pass flagged the field.
-3. **Confidence-based routing:** auto-accept grounded, high-precision fields; queue the rest for
-   review; measure reviewer time saved.
-4. **Validate on real scanned intake**, a sample from an actual contract repository.
+1. **Add a parse-quality gate to batch runs.** Route documents with fewer than ~100 characters
+   per page to the multimodal parser automatically, matching the API's behaviour.
+2. **Add a targeted second pass for the eight weak fields.** Use a narrower prompt and definition
+   for each field, and re-run only where the first pass marked the clause present.
+3. **Route by confidence.** Auto-accept grounded answers on high-precision fields, queue the rest
+   for review, and measure the reviewer time saved.
+4. **Validate on real scanned intake.** Run a labelled sample from an actual contract repository
+   to confirm the synthetic-scan results.
