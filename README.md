@@ -397,9 +397,24 @@ is stored as an error in batch runs and rejected with HTTP 422 by the API.
 | `PUT /documents/{run_id}/review` | Records a right/wrong verdict on one field |
 | `GET /reviews` | Accuracy on uploaded documents, by field and parser |
 | `GET /metrics` | Benchmark accuracy per configuration and field type |
-| `GET /healthz` | Liveness check and prompt version |
+| `GET /healthz` | Liveness check and prompt version (local and Docker only: Cloud Run reserves this path, so use `/options` there) |
 
-**Deploy to Google Cloud Run:** run `make deploy PROJECT=<gcp-project>`.
+**Deploy to Google Cloud Run.** One-time setup in your project:
+
+```bash
+gcloud services enable run.googleapis.com artifactregistry.googleapis.com secretmanager.googleapis.com
+gcloud artifacts repositories create contractiq --repository-format=docker --location=europe-west4
+gcloud iam service-accounts create contractiq-api
+```
+
+Then store `openrouter-api-key`, `arize-api-key` and `arize-space-id` in Secret Manager, and give
+`contractiq-api` the *Secret Manager Secret Accessor* role on each. After that:
+
+```bash
+make deploy PROJECT=<gcp-project>
+make open-cloud PROJECT=<gcp-project>   # then open http://localhost:8090
+```
+
 - The container is slim; the 2 GB local OCR engine is opt-in.
 - It is private by default.
 - API keys come from Secret Manager.
