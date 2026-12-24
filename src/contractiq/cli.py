@@ -62,7 +62,9 @@ def models(models: str = typer.Option(None, help="comma-separated OpenRouter ids
 
 @app.command()
 def run(
-    parsers: str = "pypdf",
+    parsers: str = typer.Option(
+        "auto", help="comma-separated: auto, pypdf, docling, llamaparse, multimodal. "
+                     "auto = pypdf, then multimodal if the PDF has no usable text"),
     models: str = typer.Option(None, help="comma-separated OpenRouter ids (default: CIQ_MODELS)"),
     split: str = "test",
     variants: str = "original",
@@ -71,6 +73,9 @@ def run(
     max_spend: float = typer.Option(None, help="override CIQ_MAX_SPEND_USD"),
     scanned_subset: bool = typer.Option(
         False, help="only docs that have a scanned variant (both variants), to bound cost"),
+    gate: bool = typer.Option(
+        True, help="store unreadable parses as errors; --no-gate extracts from them anyway "
+                   "(only for benchmarking raw parsers)"),
 ):
     """Run the parser x model x variant grid; results land in DuckDB."""
     from contractiq.data.sample import load_selection
@@ -97,7 +102,7 @@ def run(
                 for m in model_ids:
                     jobs.append(Job(doc_id, v, p, m))
     print(f"{len(jobs)} jobs  (spend cap ${spend_guard().cap:.2f})")
-    print(run_grid(jobs, store, workers=workers))
+    print(run_grid(jobs, store, workers=workers, gate=gate))
 
 
 @app.command()
@@ -117,14 +122,18 @@ def report(out: Path = Path("REPORT.md")):
 
 
 @app.command()
-def extract(pdf: Path, parser: str = "pypdf", model: str = typer.Option(None)):
+def extract(pdf: Path, parser: str = "auto", model: str = typer.Option(None)):
     """Extract a single PDF and print the JSON record."""
-    from contractiq.parsing import cached_parse, get_parser
+    from contractiq.parsing import UnreadableDocument, get_parser, parse_document
     from contractiq.pipeline import process_text
     m = model or get_settings().model_list[0]
-    parsed, _ = cached_parse(get_parser(parser), pdf)
+    try:
+        parsed = parse_document(parser, pdf, get_parser)
+    except UnreadableDocument as e:
+        print(f"[red]unreadable:[/red] {e}")
+        raise typer.Exit(1) from e
     res = process_text(parsed.text, m, parser=parser, doc_id=pdf.stem)
-    print(json.dumps({"status": res.status, "cost_usd": res.cost_usd + parsed.total_cost_usd,
+    print(json.dumps({"status": res.status, "parser_used": parsed.parser, "cost_usd": res.cost_usd + parsed.total_cost_usd,
                       "record": res.record}, indent=2))
 
 

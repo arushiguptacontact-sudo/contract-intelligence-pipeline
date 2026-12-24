@@ -30,13 +30,21 @@ def client(tmp_path, monkeypatch):
         content=next(replies), model="mock", prompt_tokens=10, completion_tokens=10,
         cost_usd=0.001, raw={"finish_reason": "stop"}))
 
+    from contractiq.parsing.base import ParsedDoc
+    text = "This Agreement is governed by the laws of the State of New York. " * 5
+
     class FakeParser:
-        name = "pypdf"
+        texts = {"pypdf": text, "multimodal": text}
+
+        def __init__(self, name):
+            self.name = name
+
         def parse(self, path):
-            from contractiq.parsing.base import ParsedDoc
-            return ParsedDoc("pypdf", "This Agreement is governed by the laws of the State of New York. " * 5, 1, 0.01)
-    monkeypatch.setattr(main, "get_parser", lambda name: FakeParser())
-    return TestClient(main.app)
+            return ParsedDoc(self.name, self.texts[self.name], 1, 0.01)
+    monkeypatch.setattr(main, "get_parser", FakeParser)
+    c = TestClient(main.app)
+    c.parser_texts = FakeParser.texts
+    return c
 
 
 def _pdf() -> bytes:
@@ -55,6 +63,7 @@ def test_extract_repairs_invalid_date(client):
     r = client.post("/extract?model=mock/model", files={"file": ("c.pdf", _pdf(), "application/pdf")})
     assert r.status_code == 200, r.text
     body = r.json()
+    assert body["parser"] == "auto" and body["parser_used"] == "pypdf"
     assert body["status"] == "repaired" and body["attempts"] == 2
     assert any(e["stage"] == "pydantic" and e["field"] == "agreement_date"
                for e in body["validation_events"])
@@ -67,3 +76,18 @@ def test_extract_repairs_invalid_date(client):
 def test_rejects_non_pdf(client):
     r = client.post("/extract", files={"file": ("c.txt", b"hi", "text/plain")})
     assert r.status_code == 415
+
+
+def test_scanned_upload_uses_multimodal(client):
+    client.parser_texts["pypdf"] = "[page 1]\n"
+    r = client.post("/extract?model=mock/model", files={"file": ("c.pdf", _pdf(), "application/pdf")})
+    assert r.status_code == 200, r.text
+    assert r.json()["parser_used"] == "multimodal"
+
+
+@pytest.mark.parametrize("parser", ["pypdf", "auto"])
+def test_unreadable_upload_is_rejected(client, parser):
+    client.parser_texts.update(pypdf="[page 1]\n", multimodal="[page 1]\n")
+    r = client.post(f"/extract?parser={parser}&model=mock/model",
+                    files={"file": ("c.pdf", _pdf(), "application/pdf")})
+    assert r.status_code == 422 and "no usable text" in r.json()["detail"]

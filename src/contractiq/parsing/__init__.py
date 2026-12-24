@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contractiq.parsing.base import ParsedDoc, Parser, cached_parse
+from contractiq.parsing.gate import AUTO, UnreadableDocument, parse_document, parsers_needed
 
 
 def get_parser(name: str) -> Parser:
@@ -20,4 +21,5 @@ def get_parser(name: str) -> Parser:
 
 
 PARSERS = ["pypdf", "docling", "llamaparse", "multimodal"]
-__all__ = ["ParsedDoc", "Parser", "cached_parse", "get_parser", "PARSERS"]
+__all__ = ["AUTO", "PARSERS", "ParsedDoc", "Parser", "UnreadableDocument", "cached_parse",
+           "get_parser", "parse_document", "parsers_needed"]

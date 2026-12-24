@@ -48,8 +48,9 @@ capped? Can it be assigned? This project automates that read-out and, just as im
 3. **Accept the strong fields automatically.** Send the eight weak fields, and any record flagged
    by validation or grounding, to a reviewer. Each answer carries its supporting quote, so
    checking one takes seconds.
-4. **Gate on parse quality**, not only on schema validity (finding 4). The API already does this:
-   an upload with no usable text is rejected with HTTP 422.
+4. **Gate on parse quality**, not only on schema validity (finding 4). This is built in for batch
+   runs, the command line and the API: a file with no usable text goes to the multimodal parser,
+   and if that also finds nothing it is reported as an error, never as an empty record.
 
 ---
 
@@ -58,11 +59,14 @@ capped? Can it be assigned? This project automates that read-out and, just as im
 ```mermaid
 flowchart LR
     A[Contract PDF] --> B{Parser}
-    B -->|born-digital| B1[pypdf<br/>text layer, free]
+    B -->|default| B1[pypdf<br/>text layer, free]
     B -->|layout / OCR| B2[Docling<br/>local, no API cost]
     B -->|hosted| B3[LlamaParse v2<br/>per-page credits]
     B -->|vision LLM| B4[Multimodal<br/>page images to text]
-    B1 & B2 & B3 & B4 --> C[LLM extraction<br/>OpenRouter, strict JSON schema<br/>41 fields + verbatim quotes]
+    B1 & B2 & B3 & B4 --> Q{Quality gate<br/>100+ characters<br/>per page?}
+    Q -->|no: retry scans| B4
+    Q -->|still no| X[Error, not an<br/>empty record]
+    Q -->|yes| C[LLM extraction<br/>OpenRouter, strict JSON schema<br/>41 fields + verbatim quotes]
     C --> D[Validation<br/>semantic rules, repair loop,<br/>field salvage, grounding check]
     D --> E[(DuckDB<br/>runs, scores,<br/>validation events)]
     D --> F[FastAPI<br/>POST /extract]
@@ -73,6 +77,7 @@ flowchart LR
 | Stage | What happens | Why it matters |
 |---|---|---|
 | **Parse** | The PDF becomes text through one of four parsers behind a common interface. Results are cached by file hash. | Cost and quality can be compared like for like. |
+| **Quality gate** | Counts characters of real text per page. Below 100, the file is treated as a scan and re-read by the multimodal parser. | A failed parse can't pass as a contract with no clauses. |
 | **Extract** | One LLM call returns all 41 fields in a fixed JSON schema, with verbatim quotes for every answer. | Structured output ready for a database, plus evidence a reviewer can check. |
 | **Validate** | Enforces business rules the schema can't express. Failures go back to the model to fix. Fields that can't be fixed are blanked and flagged rather than dropped. | Bad output never silently reaches downstream systems. |
 | **Score** | Each field is compared with CUAD's lawyer labels. Confidence intervals come from a document-level bootstrap. | Quality is a measured number with error bars, not an impression. |
@@ -170,7 +175,11 @@ Extraction model: DeepSeek v4.1 Flash. The same 15 contracts, clean vs scanned c
 - **Multimodal vs Docling on scans:** +0.045, CI −0.010 to +0.096. This points to multimodal being
   better but isn't conclusive with 15 contracts.
 - **The silent-failure risk:** on scans, pypdf produced empty records that were 93% schema-valid.
-  This is the strongest argument for a parse-quality gate in production.
+  This is why the pipeline has a parse-quality gate. The benchmark switches it off (`--no-gate`)
+  so that each parser is measured as it is.
+- **What the gate does with these files:** of the 65 test PDFs, all 50 digital ones stay on pypdf
+  and all 15 scans go to multimodal. The margin is wide: pypdf finds 0 characters per page on
+  every scan and at least 358 on every digital file.
 
 ### 4.4 Accuracy by field type and category
 
@@ -227,8 +236,8 @@ Every event is logged in the `validation_events` table with its run, attempt, st
 That gives a complete audit trail of what was corrected and why.
 
 **Lesson learned (finding 4):** schema validation checks the *form* of an answer, not whether the
-input was usable. A production deployment also needs an input-quality gate based on characters of
-text per page. The API enforces one.
+input was usable. The parse-quality gate (`parsing/gate.py`) covers that gap. It checks characters
+of text per page before any extraction money is spent. The threshold is `CIQ_MIN_CHARS_PER_PAGE`.
 
 ---
 
@@ -292,6 +301,7 @@ Controls:
 |---|---|
 | **Sample size** | E1 and E2 use about 50 contracts; E3 uses 15. Confidence intervals are reported throughout. Differences smaller than about 0.03 F1 (E1/E2) or 0.05 (E3) should be read as ties. |
 | **Synthetic scans** | Simulated degradation stands in for real scans; it doesn't replace them. Validate on a sample of real intake before relying on the scan results. |
+| **Mixed PDFs** | The gate averages over the whole document, so a digital contract with a few scanned pages passes and those pages are missed. A simple per-page rule would misfire: 25 of the 60 digital files parsed with pypdf have at least one near-empty page, such as a signature page. |
 | **Completeness** | Claude Sonnet finished 49 of 50 test contracts before the spend cap; E1 uses those 49 for all models. Multimodal was run on the 15-contract scanned subset only, to stay within budget. |
 | **Label noise** | CUAD labels are expert-made but imperfect. The scorer's own ceiling is 0.998. Some categories have very few positive examples (e.g. Price Restrictions n=1), so their per-field F1 is unstable. |
 | **Data privacy** | With OpenRouter, contract text goes to third-party model providers. For confidential material, either request zero data retention (OpenRouter supports this per request) or keep the whole path local: Docling plus a self-hosted model. |
@@ -310,19 +320,29 @@ make data               # download CUAD, profile 510 PDFs, select 60, create sca
 make dev                # tune on 10 dev contracts (~$0.10)
 make grid               # full benchmark (resumes from cache; capped spend)
 make report             # writes REPORT.md + charts
-make test               # 31 automated tests, no network or spend
+make test               # 46 automated tests, no network or spend
 ```
 
 **API:**
 
 ```bash
 make api
-curl -F file=@contract.pdf "localhost:8080/extract?parser=pypdf"
+curl -F file=@contract.pdf "localhost:8080/extract"
 ```
+
+**Batch runs and single files** use the same routing by default (`--parsers auto`):
+
+```bash
+.venv/bin/contractiq run --variants original,scanned --max-spend 1
+.venv/bin/contractiq extract contract.pdf
+```
+
+Naming a parser (`--parsers pypdf` or `?parser=pypdf`) uses only that parser. A file it can't read
+is stored as an error in batch runs and rejected with HTTP 422 by the API.
 
 | Endpoint | Returns |
 |---|---|
-| `POST /extract?parser=&model=` | The structured record, cost, validation status, repair events and ungrounded fields |
+| `POST /extract?parser=&model=` | The structured record, the parser actually used, cost, validation status, repair events and ungrounded fields |
 | `GET /documents/{run_id}` | A stored run, for audit |
 | `GET /metrics` | Benchmark accuracy per configuration and field type |
 | `GET /healthz` | Liveness check and prompt version |
@@ -340,7 +360,7 @@ curl -F file=@contract.pdf "localhost:8080/extract?parser=pypdf"
 | Path | Purpose |
 |---|---|
 | `src/contractiq/data/` | CUAD download and label loading, stratified selection, synthetic scans |
-| `src/contractiq/parsing/` | pypdf, Docling, LlamaParse v2 and multimodal parsers, with cache |
+| `src/contractiq/parsing/` | pypdf, Docling, LlamaParse v2 and multimodal parsers, with cache; `gate.py` is the quality gate |
 | `src/contractiq/schema/contract.py` | The 41-field output schema and business-rule validators |
 | `src/contractiq/extraction/` | OpenRouter client (cost capture, retries, spend cap) and the validation strategy |
 | `src/contractiq/eval/` | Normalisation, scoring, bootstrap statistics, gold-label sanity check |
@@ -348,17 +368,15 @@ curl -F file=@contract.pdf "localhost:8080/extract?parser=pypdf"
 | `src/contractiq/api/main.py` | FastAPI service |
 | `src/contractiq/report.py` | Generates REPORT.md and the charts |
 | `scripts/run_grid.sh`, `scripts/run_grid_finish.sh` | The exact benchmark that was run |
-| `tests/` | Schema, scoring, normalisation and API tests |
+| `tests/` | Schema, scoring, normalisation, quality-gate and API tests |
 
 ---
 
 ## 11. Next steps
 
-1. **Add a parse-quality gate to batch runs.** Route documents with fewer than ~100 characters
-   per page to the multimodal parser automatically, matching the API's behaviour.
-2. **Add a targeted second pass for the eight weak fields.** Use a narrower prompt and definition
+1. **Add a targeted second pass for the eight weak fields.** Use a narrower prompt and definition
    for each field, and re-run only where the first pass marked the clause present.
-3. **Route by confidence.** Auto-accept grounded answers on high-precision fields, queue the rest
+2. **Route by confidence.** Auto-accept grounded answers on high-precision fields, queue the rest
    for review, and measure the reviewer time saved.
-4. **Validate on real scanned intake.** Run a labelled sample from an actual contract repository
+3. **Validate on real scanned intake.** Run a labelled sample from an actual contract repository
    to confirm the synthetic-scan results.

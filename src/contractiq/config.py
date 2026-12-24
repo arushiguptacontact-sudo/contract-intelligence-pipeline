@@ -29,6 +29,8 @@ class Settings(BaseSettings):
     max_repair_attempts: int = 2
     multimodal_max_pages: int = Field(default=60, alias="CIQ_MULTIMODAL_MAX_PAGES")
     multimodal_dpi: int = 110
+    # Parse-quality gate: below this many characters per page a parse counts as unreadable.
+    min_chars_per_page: int = Field(default=100, alias="CIQ_MIN_CHARS_PER_PAGE")
 
     data_dir: Path = ROOT / "data"
     db_path: Path = Field(default=ROOT / "data" / "contractiq.duckdb", alias="CIQ_DB_PATH")

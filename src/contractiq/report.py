@@ -70,8 +70,8 @@ def _style(ax, title: str, subtitle: str | None = None):
 
 class _Data:
     def __init__(self, st: Store):
-        self.scores = st.df("SELECT * FROM v_scores WHERE split = 'test'")
-        self.runs = st.df("SELECT * FROM v_runs WHERE split = 'test'")
+        self.scores = st.df("SELECT * FROM v_scores WHERE split = 'test' AND parser != 'auto'")
+        self.runs = st.df("SELECT * FROM v_runs WHERE split = 'test' AND parser != 'auto'")
         self.runs["parse_cost"] = self.runs.parse_api_cost_usd + self.runs.parse_compute_cost_usd
         self.runs["latency"] = self.runs.parse_latency_s + self.runs.extract_latency_s
 
@@ -319,8 +319,9 @@ def build_report(out: Path = ROOT / "REPORT.md") -> Path:
         L += ["", f"**Silent-failure check:** pypdf on scans scores F1 {ps.macro_f1.iloc[0]:.3f}, "
               f"yet {ps.first_pass_valid.iloc[0]:.0%} of those records pass schema validation on the "
               "first attempt. The model correctly returns an all-empty record for empty text; "
-              "schema validity alone cannot detect a failed parse. A text-density gate is required "
-              "(the API rejects such uploads with HTTP 422)."]
+              "schema validity alone cannot detect a failed parse. The benchmark runs without the "
+              "quality gate to measure this. By default a text-density gate (`parsing/gate.py`) sends such files "
+              "to the multimodal parser."]
     L.append("")
 
     # ---- 5. field types & fields
@@ -371,9 +372,9 @@ def build_report(out: Path = ROOT / "REPORT.md") -> Path:
     # ---- 6. validation
     ev = st.df("""SELECT r.model, e.stage, count(*) AS events, count(DISTINCT e.run_id) AS runs
                   FROM validation_events e JOIN v_runs r USING (run_id)
-                  WHERE r.split = 'test' GROUP BY ALL ORDER BY model, events DESC""")
+                  WHERE r.split = 'test' AND r.parser != 'auto' GROUP BY ALL ORDER BY model, events DESC""")
     evf = st.df("""SELECT e.field, count(*) AS events FROM validation_events e JOIN v_runs r USING (run_id)
-                   WHERE r.split = 'test' AND e.stage = 'pydantic' GROUP BY 1 ORDER BY 2 DESC LIMIT 8""")
+                   WHERE r.split = 'test' AND r.parser != 'auto' AND e.stage = 'pydantic' GROUP BY 1 ORDER BY 2 DESC LIMIT 8""")
     ug = D.scores.ungrounded.sum() / max(D.scores.ev_pred.sum(), 1)
     L += ["## 6. Schema validation", "",
           f"Test runs: **{len(D.runs)}**. First-pass valid "

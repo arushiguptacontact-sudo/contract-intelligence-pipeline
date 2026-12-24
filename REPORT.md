@@ -66,7 +66,7 @@ Paired differences (macro-F1):
 - multimodal − docling (on scans): +0.045 (95% CI -0.010 to +0.096)
 - multimodal − llamaparse (on scans): +0.005 (95% CI -0.033 to +0.039)
 
-**Silent-failure check:** pypdf on scans scores F1 0.000, yet 93% of those records pass schema validation on the first attempt. The model correctly returns an all-empty record for empty text; schema validity alone cannot detect a failed parse. A text-density gate is required (the API rejects such uploads with HTTP 422).
+**Silent-failure check:** pypdf on scans scores F1 0.000, yet 93% of those records pass schema validation on the first attempt. The model correctly returns an all-empty record for empty text; schema validity alone cannot detect a failed parse. The benchmark runs without the quality gate to measure this. By default a text-density gate (`parsing/gate.py`) sends such files to the multimodal parser.
 
 ## 5. Accuracy by field type and by category
 

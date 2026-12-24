@@ -48,6 +48,6 @@ def trace_context(session_id: str, **metadata):
     except ImportError:
         yield
         return
-    tags = [f"{k}:{v}" for k, v in metadata.items() if k in ("parser", "model", "variant")]
+    tags = [f"{k}:{v}" for k, v in metadata.items() if k in ("parser", "parser_used", "model", "variant")]
     with using_attributes(session_id=session_id, metadata=metadata, tags=tags):
         yield

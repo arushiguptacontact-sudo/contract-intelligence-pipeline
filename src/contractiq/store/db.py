@@ -29,6 +29,8 @@ CREATE TABLE IF NOT EXISTS runs (
     n_chunks INTEGER, error VARCHAR, record JSON
 );
 ALTER TABLE runs ADD COLUMN IF NOT EXISTS prompt_version INTEGER DEFAULT 1;
+-- Differs from `parser` when parser = 'auto' (the quality gate picks the real one).
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS parser_used VARCHAR;
 CREATE TABLE IF NOT EXISTS validation_events (
     run_id VARCHAR, attempt INTEGER, stage VARCHAR, field VARCHAR, message VARCHAR
 );
@@ -121,7 +123,8 @@ class Store:
                getattr(result, "prompt_tokens", None), getattr(result, "completion_tokens", None),
                getattr(result, "attempts", None), getattr(result, "status", None),
                getattr(result, "response_mode", None), getattr(result, "n_chunks", None),
-               error, json.dumps(result.record) if result else None, prompt_version]
+               error, json.dumps(result.record) if result else None, prompt_version,
+               getattr(parsed, "parser", None)]
         with _lock:
             self.con.execute(f"INSERT INTO runs VALUES ({','.join('?' * len(row))})", row)
             if result is not None:

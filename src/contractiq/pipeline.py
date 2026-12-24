@@ -14,7 +14,7 @@ from contractiq.eval.score import score_document
 from contractiq.extraction.extract import PROMPT_VERSION, ExtractionResult, extract
 from contractiq.extraction.llm import BudgetExceeded, spend_guard
 from contractiq.observability import setup_tracing, trace_context
-from contractiq.parsing import ParsedDoc, cached_parse, get_parser
+from contractiq.parsing import AUTO, ParsedDoc, get_parser, parse_document, parsers_needed
 from contractiq.store.db import Store
 
 log = logging.getLogger(__name__)
@@ -24,7 +24,7 @@ log = logging.getLogger(__name__)
 class Job:
     doc_id: str
     variant: str  # original | scanned
-    parser: str
+    parser: str  # one of PARSERS, or 'auto' (pypdf, then multimodal if unreadable)
     model: str
 
 
@@ -38,7 +38,10 @@ def process_text(text: str, model: str, *, session: str = "adhoc", **meta) -> Ex
         return extract(text, model)
 
 
-def run_grid(jobs: list[Job], store: Store, workers: int = 4) -> dict:
+def run_grid(jobs: list[Job], store: Store, workers: int = 4, gate: bool = True) -> dict:
+    """Run every job. With `gate`, a document whose parser finds no usable text is stored as an
+    error (never as an empty record); parser='auto' retries it with the multimodal parser first.
+    """
     setup_tracing()
     docs = load_documents()
     todo = [j for j in jobs if not store.has_run(j.doc_id, j.variant, j.parser, j.model, PROMPT_VERSION)]
@@ -48,12 +51,13 @@ def run_grid(jobs: list[Job], store: Store, workers: int = 4) -> dict:
     # (heavy models, not thread-safe); API parsers run concurrently.
     parse_keys = sorted({(j.doc_id, j.variant, j.parser) for j in todo})
     parsed: dict[tuple, ParsedDoc | Exception] = {}
-    parsers = {p: get_parser(p) for p in {k[2] for k in parse_keys}}
+    parsers = {p: get_parser(p) for k in parse_keys for p in parsers_needed(k[2])}
 
     def _parse(key):
         doc_id, variant, pname = key
         try:
-            return key, cached_parse(parsers[pname], source_path(docs[doc_id], variant))[0]
+            return key, parse_document(
+                pname, source_path(docs[doc_id], variant), parsers.__getitem__, gate=gate)
         except Exception as e:  # noqa: BLE001
             log.warning("parse failed %s: %s", key, e)
             return key, e
@@ -69,6 +73,10 @@ def run_grid(jobs: list[Job], store: Store, workers: int = 4) -> dict:
                 parsed.update([fut.result()])
                 prog.advance(t)
 
+        stats["sent_to_multimodal"] = sum(
+            k[2] == AUTO and isinstance(p, ParsedDoc) and "fallback_reason" in p.meta
+            for k, p in parsed.items())
+
         # Stage 2: extraction + scoring, concurrent across documents.
         t2 = prog.add_task("extracting", total=len(todo))
 
@@ -79,7 +87,8 @@ def run_grid(jobs: list[Job], store: Store, workers: int = 4) -> dict:
                 return False
             try:
                 res = process_text(p.text, job.model, session=f"{job.doc_id}|{job.variant}",
-                                   doc_id=job.doc_id, parser=job.parser, variant=job.variant)
+                                   doc_id=job.doc_id, parser=job.parser, parser_used=p.parser,
+                                   variant=job.variant)
             except BudgetExceeded:
                 raise
             except Exception as e:  # noqa: BLE001

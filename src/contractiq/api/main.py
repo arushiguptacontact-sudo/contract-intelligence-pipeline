@@ -14,7 +14,7 @@ from pydantic import BaseModel
 from contractiq import __version__
 from contractiq.config import ROOT, get_settings
 from contractiq.extraction.extract import PROMPT_VERSION
-from contractiq.parsing import cached_parse, get_parser
+from contractiq.parsing import UnreadableDocument, get_parser, parse_document
 from contractiq.parsing.base import file_hash
 from contractiq.pipeline import process_text
 from contractiq.store.db import Store
@@ -42,6 +42,7 @@ class ExtractResponse(BaseModel):
     doc_id: str
     run_id: str
     parser: str
+    parser_used: str
     model: str
     status: str
     attempts: int
@@ -62,7 +63,8 @@ def healthz():
 @app.post("/extract", response_model=ExtractResponse)
 def extract_pdf(
     file: UploadFile = File(...),
-    parser: Literal["pypdf", "docling", "llamaparse", "multimodal"] = Query("pypdf"),
+    parser: Literal["auto", "pypdf", "docling", "llamaparse", "multimodal"] = Query(
+        "auto", description="auto = pypdf, then multimodal if the PDF has no usable text"),
     model: str | None = Query(None, description="OpenRouter model id"),
 ):
     if not (file.filename or "").lower().endswith(".pdf"):
@@ -77,16 +79,18 @@ def extract_pdf(
             raise HTTPException(413, f"file larger than {MAX_UPLOAD_MB} MB")
         doc_id = f"upload-{file_hash(path)}"
         try:
-            parsed, _ = cached_parse(get_parser(parser), path)
+            parsed = parse_document(parser, path, get_parser)
+        except UnreadableDocument as e:
+            hint = "" if parser in ("auto", "multimodal") else "; try parser=auto"
+            raise HTTPException(422, f"no usable text: {e}{hint}") from e
         except Exception as e:  # noqa: BLE001
             raise HTTPException(422, f"parse failed: {e}") from e
-    if not parsed.text.strip() or len(parsed.text) < 50 * max(parsed.pages, 1) // 10:
-        raise HTTPException(422, f"parser {parser!r} found no text; try parser=docling or multimodal")
-    res = process_text(parsed.text, m, session=doc_id, doc_id=doc_id, parser=parser, variant="api")
+    res = process_text(parsed.text, m, session=doc_id, doc_id=doc_id, parser=parser,
+                       parser_used=parsed.parser, variant="api")
     run_id = store().write_run(doc_id=doc_id, variant="api", parser=parser, model=m,
                                parsed=parsed, result=res, prompt_version=PROMPT_VERSION)
     return ExtractResponse(
-        doc_id=doc_id, run_id=run_id, parser=parser, model=m, status=res.status,
+        doc_id=doc_id, run_id=run_id, parser=parser, parser_used=parsed.parser, model=m, status=res.status,
         attempts=res.attempts, response_mode=res.response_mode, pages=parsed.pages,
         cost_usd=round(res.cost_usd + parsed.total_cost_usd, 6),
         latency_s=round(time.perf_counter() - t0, 2), ungrounded_fields=res.ungrounded,
