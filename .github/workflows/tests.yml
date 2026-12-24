@@ -1,0 +1,47 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: pip install -e ".[dev]"
+      # The tests fake every model call: no API keys, network or spend.
+      - run: python -m pytest -q
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t contractiq .
+      - name: Start the container and check it responds
+        run: |
+          docker run -d --name contractiq -p 8080:8080 contractiq
+          curl -sf --retry 20 --retry-delay 1 --retry-all-errors localhost:8080/healthz
+          curl -sf localhost:8080/ | grep -q "Drop a scanned contract here"
+      - if: failure()
+        run: docker logs contractiq

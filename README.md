@@ -1,11 +1,19 @@
 # Contract Intelligence Pipeline
 
+[![tests](https://github.com/arushiguptacontact-sudo/contract-intelligence-pipeline/actions/workflows/tests.yml/badge.svg)](https://github.com/arushiguptacontact-sudo/contract-intelligence-pipeline/actions/workflows/tests.yml)
+
 **Turns commercial contract PDFs into validated, auditable JSON records, and measures how
 accurate those records are field by field against lawyer-labelled ground truth.**
 
 Benchmark: 324 test runs across 3 LLMs, 4 parsers, and clean vs scanned copies of 50 held-out
 contracts. Every accuracy figure comes with a 95% confidence interval.
 Full results: **[REPORT.md](REPORT.md)**.
+
+![Test page: a scanned contract on the left, the extracted record with highlighted quotes on the right](reports/ui_result.png)
+
+*A simulated scan of a public contract from the test set, uploaded to the test page. The file has no text
+layer, so the pages were read as images. Result: a validated 41-field record in 34 seconds for
+$0.016, each found answer backed by a quote.*
 
 ---
 
@@ -368,6 +376,8 @@ extracted record, with the supporting quotes highlighted and the reasoning for e
 Marking fields **Right** or **Wrong** builds up an accuracy score for your own documents, also
 available from `GET /reviews`. Results are kept in the `contractiq-data` volume.
 
+![Reviewing clauses: weak fields are marked "Check this one" and show the model's reasoning](reports/ui_review.png)
+
 Uploaded text goes to the model provider through OpenRouter and, if Arize keys are set, to Arize.
 Don't upload confidential contracts unless you may share them. The page has no login: `make
 docker-run` serves it on your own machine only, and the Cloud Run deployment is private.
@@ -439,6 +449,7 @@ make open-cloud PROJECT=<gcp-project>   # then open http://localhost:8090
 | `src/contractiq/report.py` | Generates REPORT.md and the charts |
 | `scripts/run_grid.sh`, `scripts/run_grid_finish.sh` | The exact benchmark that was run |
 | `tests/` | Schema, scoring, normalisation, quality-gate and API tests |
+| `.github/workflows/tests.yml` | On every push: the tests on Python 3.11 and 3.13, plus a Docker build that starts the app |
 
 ---
 
