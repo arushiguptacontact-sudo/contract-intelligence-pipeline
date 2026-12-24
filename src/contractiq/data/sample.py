@@ -21,6 +21,7 @@ from contractiq.data.cuad import load_documents
 
 STATS_FILE = "doc_stats.csv"
 SELECTION_FILE = "selection.csv"
+SECOND_PASS_FILE = "selection_second_pass.csv"
 
 
 def _profile_pdf(path: Path) -> dict:
@@ -110,6 +111,30 @@ def select(n_test: int = 50, n_dev: int = 10, seed: int = 7, max_pages: int = 80
     return sel
 
 
+def select_second_pass(n_tune: int = 50, n_holdout: int = 80, seed: int = 11,
+                       max_pages: int = 80) -> pd.DataFrame:
+    """Contracts for the second-pass experiment, none of them in the dev/test selection.
+
+    The eight weak fields were *chosen* by their test scores, so test can neither tune the
+    second pass nor fairly judge it. 'tune' and 'holdout' are plain random samples: enriching
+    them for rare clauses would distort precision.
+    """
+    used = set(pd.read_csv(get_settings().data_dir / SELECTION_FILE).doc_id)
+    df = profile_corpus().copy()
+    df = df[(df.pages > 0) & (df.pages <= max_pages) & ~df.doc_id.isin(used)]
+    df["length_bucket"] = df.pages.map(_length_bucket)
+    df["messiness"] = df.apply(_messiness, axis=1)
+    sel = df.sample(n=n_tune + n_holdout, random_state=seed).reset_index(drop=True)
+    sel["split"] = ["tune"] * n_tune + ["holdout"] * n_holdout
+    sel["has_scanned_variant"] = False
+    sel.to_csv(get_settings().data_dir / SECOND_PASS_FILE, index=False)
+    return sel
+
+
 def load_selection(split: str | None = None) -> pd.DataFrame:
-    df = pd.read_csv(get_settings().data_dir / SELECTION_FILE)
+    """dev/test come from selection.csv, tune/holdout from selection_second_pass.csv."""
+    data = get_settings().data_dir
+    df = pd.read_csv(data / SELECTION_FILE)
+    if (data / SECOND_PASS_FILE).exists():
+        df = pd.concat([df, pd.read_csv(data / SECOND_PASS_FILE)], ignore_index=True)
     return df if split in (None, "all") else df[df.split == split]

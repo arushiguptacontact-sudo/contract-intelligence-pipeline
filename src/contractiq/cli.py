@@ -105,6 +105,30 @@ def run(
     print(run_grid(jobs, store, workers=workers, gate=gate))
 
 
+@app.command("second-pass")
+def second_pass(split: str = "holdout", parser: str = "auto", model: str = typer.Option(None),
+                workers: int = 4, max_spend: float = typer.Option(None)):
+    """Re-read the eight weak fields for stored first-pass runs, then print before/after F1."""
+    from contractiq.eval.second_pass import compare
+    from contractiq.extraction.llm import spend_guard
+    from contractiq.pipeline import run_second_pass
+    from contractiq.store.db import Store
+    if max_spend is not None:
+        spend_guard().cap = max_spend
+    m, store = model or get_settings().model_list[0], Store()
+    print(run_second_pass(split, m, store, parser=parser, workers=workers))
+    c = compare(store, split, m, parser)
+    print(c.table.round(3).to_string(index=False))
+    print(c.summary)
+
+
+@app.command("select-second-pass")
+def select_second_pass():
+    """Draw the tune/holdout contracts for the second pass from contracts not yet used."""
+    from contractiq.data.sample import select_second_pass as sel
+    print(sel().groupby("split").size().to_string())
+
+
 @app.command()
 def summary():
     """Print the headline config summary from DuckDB."""
@@ -122,7 +146,8 @@ def report(out: Path = Path("REPORT.md")):
 
 
 @app.command()
-def extract(pdf: Path, parser: str = "auto", model: str = typer.Option(None)):
+def extract(pdf: Path, parser: str = "auto", model: str = typer.Option(None),
+            second_pass: bool = typer.Option(True, help="re-read the eight weak fields")):
     """Extract a single PDF and print the JSON record."""
     from contractiq.parsing import UnreadableDocument, get_parser, parse_document
     from contractiq.pipeline import process_text
@@ -132,7 +157,7 @@ def extract(pdf: Path, parser: str = "auto", model: str = typer.Option(None)):
     except UnreadableDocument as e:
         print(f"[red]unreadable:[/red] {e}")
         raise typer.Exit(1) from e
-    res = process_text(parsed.text, m, parser=parser, doc_id=pdf.stem)
+    res = process_text(parsed.text, m, parser=parser, doc_id=pdf.stem, second_pass=second_pass)
     print(json.dumps({"status": res.status, "parser_used": parsed.parser, "cost_usd": res.cost_usd + parsed.total_cost_usd,
                       "record": res.record}, indent=2))
 

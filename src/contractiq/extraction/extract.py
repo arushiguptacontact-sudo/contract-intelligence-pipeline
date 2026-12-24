@@ -17,13 +17,13 @@ from typing import Any
 
 from openai import APIStatusError
 from openai.lib._parsing._completions import type_to_response_format_param
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from contractiq.config import get_settings
 from contractiq.eval.normalize import is_grounded, norm_text
 from contractiq.extraction import llm
 from contractiq.schema.contract import (
-    FIELDS, FIELDS_BY_KEY, ContractExtraction, FieldType, empty_field, field_model,
+    FIELDS, FIELDS_BY_KEY, ContractExtraction, FieldSpec, FieldType, empty_field, field_model,
 )
 
 # Bump whenever SYSTEM_PROMPT / schema changes; stored with every run.
@@ -59,8 +59,8 @@ Commonly confused categories (follow these annotation conventions):
 FIELD_GUIDE = "\n".join(f"- {s.key} ({s.ftype.value}): {s.description}" for s in FIELDS)
 
 
-def response_format() -> dict:
-    return type_to_response_format_param(ContractExtraction)  # type: ignore[return-value]
+def response_format(schema: type[BaseModel] = ContractExtraction) -> dict:
+    return type_to_response_format_param(schema)  # type: ignore[return-value]
 
 
 @dataclass
@@ -86,6 +86,8 @@ class ExtractionResult:
     ungrounded: dict[str, int] = field(default_factory=dict)  # field -> # ungrounded excerpts
     model: str = ""
     prompt_version: int = PROMPT_VERSION
+    second_pass_version: int | None = None                    # set when the weak fields were re-read
+    reasoning: dict[str, str] = field(default_factory=dict)   # field -> second-pass reasoning
 
 
 def _errors_by_field(e: ValidationError) -> dict[str | None, list[str]]:
@@ -105,8 +107,9 @@ def _user_message(text: str) -> str:
 class _Call:
     """Accumulates cost/tokens over every LLM call made for one extraction."""
 
-    def __init__(self, model: str):
+    def __init__(self, model: str, schema: type[BaseModel] = ContractExtraction):
         self.model = model
+        self.schema = schema
         self.cost = 0.0
         self.pt = 0
         self.ct = 0
@@ -118,7 +121,7 @@ class _Call:
     def __call__(self, messages: list[dict]) -> str:
         try:
             if self.mode == "json_schema":
-                res = llm.chat(self.model, messages, response_format=response_format(),
+                res = llm.chat(self.model, messages, response_format=response_format(self.schema),
                                max_tokens=16000)
             else:
                 res = llm.chat(self.model, messages, response_format={"type": "json_object"},
@@ -129,7 +132,7 @@ class _Call:
                 self.events.append(ValidationEvent(0, "mode_fallback", None, str(e)[:300]))
                 self.mode = "json_object"
                 messages = [messages[0], {"role": "user", "content": messages[1]["content"]
-                            .replace("Fields to extract:", _json_mode_header(), 1)}] + messages[2:]
+                            .replace("Fields to extract:", _json_mode_header(self.schema), 1)}] + messages[2:]
                 return self(messages)
             raise
         self.cost += res.cost_usd
@@ -140,8 +143,8 @@ class _Call:
         return res.content
 
 
-def _json_mode_header() -> str:
-    schema = response_format()["json_schema"]["schema"]
+def _json_mode_header(schema_model: type[BaseModel] = ContractExtraction) -> str:
+    schema = response_format(schema_model)["json_schema"]["schema"]
     return (f"Return ONLY a JSON object matching this JSON Schema:\n{json.dumps(schema)}\n\n"
             "Fields to extract:")
 
@@ -154,10 +157,12 @@ def _strip_fences(s: str) -> str:
     return s.strip()
 
 
-def _extract_one(text: str, call: _Call, max_repairs: int) -> tuple[dict, str, int]:
+def _extract_one(text: str, call: _Call, max_repairs: int, *, system: str = SYSTEM_PROMPT,
+                 user: str | None = None, schema: type[BaseModel] = ContractExtraction,
+                 specs: list[FieldSpec] = FIELDS, model_for=field_model) -> tuple[dict, str, int]:
     messages: list[dict] = [
-        {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": _user_message(text)},
+        {"role": "system", "content": system},
+        {"role": "user", "content": user or _user_message(text)},
     ]
     obj: Any = None
     for attempt in range(1, max_repairs + 2):
@@ -173,7 +178,7 @@ def _extract_one(text: str, call: _Call, max_repairs: int) -> tuple[dict, str, i
                 "object only; keep each excerpt short (one sentence) and at most 2 per field."}]
             continue
         try:
-            rec = ContractExtraction.model_validate(obj).model_dump()
+            rec = schema.model_validate(obj).model_dump()
             return rec, ("valid_first_pass" if attempt == 1 else "repaired"), attempt
         except ValidationError as e:
             errs = _errors_by_field(e)
@@ -190,9 +195,9 @@ def _extract_one(text: str, call: _Call, max_repairs: int) -> tuple[dict, str, i
     # Layer 4: salvage field by field.
     obj = obj if isinstance(obj, dict) else {}
     rec: dict = {}
-    for s in FIELDS:
+    for s in specs:
         try:
-            rec[s.key] = field_model(s.key).model_validate(obj.get(s.key)).model_dump()
+            rec[s.key] = model_for(s.key).model_validate(obj.get(s.key)).model_dump()
         except ValidationError as e:
             raw = obj.get(s.key)
             if s.key == "parties" and isinstance(raw, dict) and isinstance(raw.get("names"), list):
@@ -216,10 +221,10 @@ def _chunks(text: str, size: int, overlap: int) -> list[str]:
     return out
 
 
-def _merge(records: list[dict]) -> dict:
+def _merge(records: list[dict], specs: list[FieldSpec] = FIELDS) -> dict:
     """Merge chunk-level records: OR presence, union excerpts, first non-null value wins."""
     merged: dict = {}
-    for s in FIELDS:
+    for s in specs:
         vals = [r[s.key] for r in records]
         ex: list[str] = []
         for v in vals:

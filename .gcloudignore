@@ -1,0 +1,17 @@
+# Without this file gcloud falls back to .gitignore, which drops data/results.duckdb and
+# breaks the image build. Keep in step with .dockerignore.
+.git
+.gitignore
+.env
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.claude/
+data/raw/
+data/cache/
+data/scanned/
+data/logs/
+data/contractiq.duckdb*
+reports/
+tests/

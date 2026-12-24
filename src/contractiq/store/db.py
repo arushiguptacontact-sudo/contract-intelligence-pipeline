@@ -31,6 +31,17 @@ CREATE TABLE IF NOT EXISTS runs (
 ALTER TABLE runs ADD COLUMN IF NOT EXISTS prompt_version INTEGER DEFAULT 1;
 -- Differs from `parser` when parser = 'auto' (the quality gate picks the real one).
 ALTER TABLE runs ADD COLUMN IF NOT EXISTS parser_used VARCHAR;
+-- Second pass over the weak fields, linked to the first-pass run it refines. Kept apart from
+-- `runs` so first-pass benchmark numbers never mix with refined ones.
+CREATE TABLE IF NOT EXISTS second_pass (
+    base_run_id VARCHAR, version INTEGER, model VARCHAR, created_at TIMESTAMP, status VARCHAR,
+    attempts INTEGER, cost_usd DOUBLE, latency_s DOUBLE, prompt_tokens INTEGER,
+    completion_tokens INTEGER, fields JSON, reasoning JSON, error VARCHAR
+);
+-- A person's verdict on one extracted field of an uploaded document.
+CREATE TABLE IF NOT EXISTS reviews (
+    run_id VARCHAR, field VARCHAR, correct BOOLEAN, created_at TIMESTAMP, PRIMARY KEY (run_id, field)
+);
 CREATE TABLE IF NOT EXISTS validation_events (
     run_id VARCHAR, attempt INTEGER, stage VARCHAR, field VARCHAR, message VARCHAR
 );
@@ -137,6 +148,25 @@ class Store:
                 self.con.executemany(
                     f"INSERT INTO scores VALUES ({','.join('?' * len(rows[0]))})", rows)
         return run_id
+
+    def write_review(self, run_id: str, field: str, correct: bool | None) -> None:
+        with _lock:
+            if correct is None:
+                self.con.execute("DELETE FROM reviews WHERE run_id = ? AND field = ?", [run_id, field])
+            else:
+                self.con.execute("INSERT OR REPLACE INTO reviews VALUES (?, ?, ?, ?)",
+                                 [run_id, field, correct, datetime.now(timezone.utc)])
+
+    def write_second_pass(self, base_run_id: str, version: int, model: str, result=None,
+                          error: str | None = None) -> None:
+        r = result
+        row = [base_run_id, version, model, datetime.now(timezone.utc), getattr(r, "status", None),
+               getattr(r, "attempts", None), getattr(r, "cost_usd", None),
+               getattr(r, "latency_s", None), getattr(r, "prompt_tokens", None),
+               getattr(r, "completion_tokens", None), json.dumps(r.fields) if r else None,
+               json.dumps(r.reasoning) if r else None, error]
+        with _lock:
+            self.con.execute(f"INSERT INTO second_pass VALUES ({','.join('?' * len(row))})", row)
 
     # -- reads ----------------------------------------------------------------
     def df(self, sql: str, params: list | None = None) -> pd.DataFrame:

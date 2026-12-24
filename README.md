@@ -32,9 +32,10 @@ capped? Can it be assigned? This project automates that read-out and, just as im
 | 3 | **On scans, parser choice decides everything.** pypdf drops to **F1 0.000**. Multimodal (a vision LLM reading page images) keeps almost all its accuracy: 0.797 vs 0.806 clean, at $0.022 per contract. LlamaParse is similar (0.782) at about 3× the cost. Docling (local OCR) loses the most (0.742) and is the slowest (97 s per contract), but it never sends data off the machine. | 15 contracts, clean vs synthetic scan |
 | 4 | **A valid schema doesn't mean a correct record.** On scanned PDFs, pypdf extracts no text. The model correctly returns an all-empty record, and **93% of those records pass validation**. Without a parse-quality gate, a failed parse looks like a clean contract with no clauses. | §4.3 |
 | 5 | **Accuracy depends heavily on the type of field.** Jurisdiction (0.96) and party/title entities (0.94) are close to solved. Dates (0.83–0.88) are good. Yes/no clause detection is the weakest group (0.81–0.83), and its errors are mostly **false positives**. | 49 contracts, all 3 models |
-| 6 | **Eight fields need human review.** Volume Restriction, No-Solicit of Customers, Competitive Restriction Exception, IP Ownership Assignment, Uncapped Liability, Expiration Date, Post-Termination Services and Non-Compete all score F1 below 0.76. | §4.4 |
+| 6 | **Eight fields need human review.** Volume Restriction, No-Solicit of Customers, Competitive Restriction Exception, IP Ownership Assignment, Uncapped Liability, Expiration Date, Post-Termination Services and Non-Compete all score F1 below 0.76 after one pass. | §4.4 |
 | 7 | **The validation layer catches every failure it was designed for.** 86% of outputs are valid on the first pass and 14% are repaired automatically. No record lost a field, and only **0.48%** of 6,230 quoted excerpts couldn't be found in the source. | 324 test runs (§5) |
 | 8 | **Strict schema mode isn't available for every model.** Through OpenRouter, no provider supports strict JSON-schema output for Claude Sonnet 5.5. The pipeline detected this on all 49 Claude runs and fell back to JSON mode automatically, with no loss of accuracy. | §5 |
+| 9 | **A targeted second pass lifts the eight weak fields from F1 0.648 to 0.740.** Re-reading only those fields, with full definitions and reasoning before each answer, costs about $0.004 more per contract. Expiration Date did not improve. | 80 holdout contracts, never used for tuning: +0.092 (CI +0.041 to +0.151). §4.6 |
 
 ### Recommendation
 
@@ -44,7 +45,8 @@ capped? Can it be assigned? This project automates that read-out and, just as im
    - Where contracts must not leave your own infrastructure, use **Docling** for scans instead,
      and accept roughly 5 points less F1.
 2. **Use the low-cost extraction model** (DeepSeek v4.1 Flash) by default. At 100,000 contracts a
-   year that is about **$900 instead of $10,300** in model spend, with the same measured accuracy.
+   year that is about **$900 instead of $10,300** in model spend, with the same measured accuracy. Keep the **second
+   pass** on: it adds roughly $400–800 at that volume.
 3. **Accept the strong fields automatically.** Send the eight weak fields, and any record flagged
    by validation or grounding, to a reviewer. Each answer carries its supporting quote, so
    checking one takes seconds.
@@ -67,7 +69,8 @@ flowchart LR
     Q -->|no: retry scans| B4
     Q -->|still no| X[Error, not an<br/>empty record]
     Q -->|yes| C[LLM extraction<br/>OpenRouter, strict JSON schema<br/>41 fields + verbatim quotes]
-    C --> D[Validation<br/>semantic rules, repair loop,<br/>field salvage, grounding check]
+    C --> S[Second pass<br/>8 weak fields,<br/>full definitions]
+    S --> D[Validation<br/>semantic rules, repair loop,<br/>field salvage, grounding check]
     D --> E[(DuckDB<br/>runs, scores,<br/>validation events)]
     D --> F[FastAPI<br/>POST /extract]
     E --> G[Evaluation report<br/>P / R / F1 + bootstrap CIs]
@@ -79,6 +82,7 @@ flowchart LR
 | **Parse** | The PDF becomes text through one of four parsers behind a common interface. Results are cached by file hash. | Cost and quality can be compared like for like. |
 | **Quality gate** | Counts characters of real text per page. Below 100, the file is treated as a scan and re-read by the multimodal parser. | A failed parse can't pass as a contract with no clauses. |
 | **Extract** | One LLM call returns all 41 fields in a fixed JSON schema, with verbatim quotes for every answer. | Structured output ready for a database, plus evidence a reviewer can check. |
+| **Second pass** | Re-reads the contract for the eight weakest fields only, with full definitions, and explains each answer. On by default in the API, the test page and `contractiq extract`; a separate command for batches. | Fixes the fields the first pass gets wrong most often. |
 | **Validate** | Enforces business rules the schema can't express. Failures go back to the model to fix. Fields that can't be fixed are blanked and flagged rather than dropped. | Bad output never silently reaches downstream systems. |
 | **Score** | Each field is compared with CUAD's lawyer labels. Confidence intervals come from a document-level bootstrap. | Quality is a measured number with error bars, not an impression. |
 | **Store / serve** | Everything is written to DuckDB. A FastAPI service exposes extraction and metrics. | Results can be audited, queried and deployed. |
@@ -217,6 +221,31 @@ most-confused categories raised micro-F1 from **0.851 to 0.884** (recall 0.86 �
 all partial records. Every run stores a `PROMPT_VERSION`, so before/after comparisons can be
 reproduced.
 
+### 4.6 Second pass on the weak fields
+
+The first pass asks 41 questions at once, with one line of definition each. The second pass asks
+eight, with the full definition and common traps, and makes the model write its reasoning first.
+Its answers replace the first-pass answers.
+
+**How it was tested.** The eight fields were picked *because* they scored badly on the test set, so
+a re-run there would look better by chance alone. Instead, 130 contracts not used before were drawn
+at random: 50 to tune the definitions, then 80 to measure the final version, once.
+
+| Contracts | Weak-field F1 | Change (95% CI) | False positives | Misses | All 41 fields | Added cost |
+|---|---|---|---|---|---|---|
+| **Holdout (80)** | **0.648 → 0.740** | **+0.092 (+0.041 to +0.151)** | 79 → 62 | 42 → 34 | 0.735 → 0.753 | $0.004 |
+| Test (50) | 0.596 → 0.674 | +0.078 (+0.015 to +0.152) | 59 → 62 | 34 → 26 | 0.784 → 0.799 | $0.008 |
+
+- **Biggest gains on holdout:** Volume Restriction (0.33 → 0.71), Competitive Restriction Exception
+  (0.38 → 0.58) and Uncapped Liability (0.73 → 0.84).
+- **Little or no change:** IP Ownership, Non-Compete, Post-Termination Services and No-Solicit of
+  Customers. **Expiration Date slipped** from 0.74 to 0.71 on holdout, though it rose on test.
+- **These fields still need review.** Many remaining errors are judgement calls: several contracts
+  contain an explicit liability carve-out that CUAD labels as absent.
+- The numbers in §4.1–4.4 are first pass only, so they stay comparable with each other.
+
+To repeat it: `make second-pass`. Per-field results are in [REPORT.md §7](REPORT.md).
+
 ---
 
 ## 5. Data quality and schema validation
@@ -267,7 +296,9 @@ of text per page before any extraction money is spent. The threshold is `CIQ_MIN
 - **Scorer sanity check:** feeding the lawyer labels back in as predictions scores **macro-F1
   0.998** over all 510 contracts. The remaining 0.2% is noise in the labels themselves (e.g. dates
   annotated as `[]/[]/[]`).
-- **Leakage control:** prompts were tuned on dev only. Test results were never used for tuning.
+- **Leakage control:** first-pass prompts were tuned on dev only. The second pass was tuned on its
+  own 50 contracts. Test results were used once, to choose which eight fields to re-read, which is
+  why the second pass is judged on separate holdout contracts.
 
 ---
 
@@ -276,12 +307,13 @@ of text per page before any extraction money is spent. The threshold is `CIQ_MIN
 | Component | Unit cost (measured) | Notes |
 |---|---|---|
 | Extraction, budget model | $0.009 / contract | Real spend reported by OpenRouter (`usage.cost`) |
+| Second pass, budget model | $0.004–0.008 / contract | Adds 24–35 s |
 | Extraction, premium model | $0.103 / contract | |
 | pypdf | ≈ $0 | About 1 s per contract |
 | Docling | ≈ $0.003 / contract (clean), $0.007 (scanned) | Estimated compute at Cloud Run CPU rates |
 | LlamaParse v2, cost-effective tier | $0.0045 / page | 3 credits/page at $1.50 per 1,000 credits |
 | Multimodal parsing | ≈ $0.0011 / page | Gemini 3.1 Flash Lite reading page images |
-| **Total benchmark spend** | **$9.25 OpenRouter + $5.61 LlamaCloud** | Includes dev tuning and prompt v1 runs |
+| **Total benchmark spend** | **$11.32 OpenRouter + $5.61 LlamaCloud** | Includes dev tuning, prompt v1 and the second-pass experiment |
 
 Controls:
 - **Spend cap per run.** A hard cap (`CIQ_MAX_SPEND_USD`) stops a run before it exceeds its
@@ -303,11 +335,11 @@ Controls:
 | **Synthetic scans** | Simulated degradation stands in for real scans; it doesn't replace them. Validate on a sample of real intake before relying on the scan results. |
 | **Mixed PDFs** | The gate averages over the whole document, so a digital contract with a few scanned pages passes and those pages are missed. A simple per-page rule would misfire: 25 of the 60 digital files parsed with pypdf have at least one near-empty page, such as a signature page. |
 | **Completeness** | Claude Sonnet finished 49 of 50 test contracts before the spend cap; E1 uses those 49 for all models. Multimodal was run on the 15-contract scanned subset only, to stay within budget. |
-| **Label noise** | CUAD labels are expert-made but imperfect. The scorer's own ceiling is 0.998. Some categories have very few positive examples (e.g. Price Restrictions n=1), so their per-field F1 is unstable. |
+| **Label noise** | CUAD labels are expert-made but imperfect. The scorer's own ceiling is 0.998. Some categories have very few positive examples (e.g. Price Restrictions n=1), so their per-field F1 is unstable. When the annotators highlighted an end-of-term clause but could not turn it into a date, the scorer counts "no date" as a miss, which understates Expiration Date. |
 | **Data privacy** | With OpenRouter, contract text goes to third-party model providers. For confidential material, either request zero data retention (OpenRouter supports this per request) or keep the whole path local: Docling plus a self-hosted model. |
 | **Human in the loop** | The system *assists* review. The weak fields (§4.4) and any flagged record should go to a reviewer. Supporting quotes make verification quick. |
 | **Non-determinism** | Temperature is 0, but providers still vary. Runs record the model, schema mode and prompt version for reproducibility. |
-| **Observability** | Every LLM call is traced to Arize with prompt, output, tokens, cost and document metadata, so failures can be sliced by model, parser and document. |
+| **Observability** | When Arize keys are set, every LLM call is traced to Arize with prompt, output, tokens, cost and document metadata, so failures can be sliced by model, parser and document. |
 
 ---
 
@@ -319,11 +351,28 @@ cp .env.example .env    # add OPENROUTER_API_KEY (LlamaParse and Arize keys opti
 make data               # download CUAD, profile 510 PDFs, select 60, create scanned copies
 make dev                # tune on 10 dev contracts (~$0.10)
 make grid               # full benchmark (resumes from cache; capped spend)
+make second-pass        # tune + holdout + test runs of the second pass (~$1.70)
 make report             # writes REPORT.md + charts
-make test               # 46 automated tests, no network or spend
+make test               # 58 automated tests, no network or spend
 ```
 
-**API:**
+**Test page and API in Docker** (needs only Docker and a filled-in `.env`):
+
+```bash
+make docker-build
+make docker-run         # then open http://localhost:8080
+```
+
+Drop in a scanned PDF, or photos of the pages (JPG/PNG). The page shows the document next to the
+extracted record, with the supporting quotes highlighted and the reasoning for each weak field.
+Marking fields **Right** or **Wrong** builds up an accuracy score for your own documents, also
+available from `GET /reviews`. Results are kept in the `contractiq-data` volume.
+
+Uploaded text goes to the model provider through OpenRouter and, if Arize keys are set, to Arize.
+Don't upload confidential contracts unless you may share them. The page has no login: `make
+docker-run` serves it on your own machine only, and the Cloud Run deployment is private.
+
+**API without Docker:**
 
 ```bash
 make api
@@ -342,8 +391,11 @@ is stored as an error in batch runs and rejected with HTTP 422 by the API.
 
 | Endpoint | Returns |
 |---|---|
-| `POST /extract?parser=&model=` | The structured record, the parser actually used, cost, validation status, repair events and ungrounded fields |
+| `GET /` | The test page |
+| `POST /extract?parser=&model=&second_pass=` | The structured record, the parser actually used, cost, validation status, repair events and ungrounded fields |
 | `GET /documents/{run_id}` | A stored run, for audit |
+| `PUT /documents/{run_id}/review` | Records a right/wrong verdict on one field |
+| `GET /reviews` | Accuracy on uploaded documents, by field and parser |
 | `GET /metrics` | Benchmark accuracy per configuration and field type |
 | `GET /healthz` | Liveness check and prompt version |
 
@@ -351,6 +403,9 @@ is stored as an error in batch runs and rejected with HTTP 422 by the API.
 - The container is slim; the 2 GB local OCR engine is opt-in.
 - It is private by default.
 - API keys come from Secret Manager.
+- It runs as a single instance with one worker, because DuckDB allows one writing process. Its
+  storage is temporary: uploads and verdicts are lost when the instance restarts. For real use,
+  move the store to a managed database.
 - A snapshot of the benchmark results is baked into the image to serve `/metrics`.
 
 ---
@@ -362,10 +417,10 @@ is stored as an error in batch runs and rejected with HTTP 422 by the API.
 | `src/contractiq/data/` | CUAD download and label loading, stratified selection, synthetic scans |
 | `src/contractiq/parsing/` | pypdf, Docling, LlamaParse v2 and multimodal parsers, with cache; `gate.py` is the quality gate |
 | `src/contractiq/schema/contract.py` | The 41-field output schema and business-rule validators |
-| `src/contractiq/extraction/` | OpenRouter client (cost capture, retries, spend cap) and the validation strategy |
+| `src/contractiq/extraction/` | OpenRouter client (cost capture, retries, spend cap), the validation strategy, and `second_pass.py` |
 | `src/contractiq/eval/` | Normalisation, scoring, bootstrap statistics, gold-label sanity check |
 | `src/contractiq/store/db.py` | DuckDB tables and analytics views |
-| `src/contractiq/api/main.py` | FastAPI service |
+| `src/contractiq/api/` | FastAPI service and the test page |
 | `src/contractiq/report.py` | Generates REPORT.md and the charts |
 | `scripts/run_grid.sh`, `scripts/run_grid_finish.sh` | The exact benchmark that was run |
 | `tests/` | Schema, scoring, normalisation, quality-gate and API tests |
@@ -374,9 +429,17 @@ is stored as an error in batch runs and rejected with HTTP 422 by the API.
 
 ## 11. Next steps
 
-1. **Add a targeted second pass for the eight weak fields.** Use a narrower prompt and definition
-   for each field, and re-run only where the first pass marked the clause present.
-2. **Route by confidence.** Auto-accept grounded answers on high-precision fields, queue the rest
+1. **Route by confidence.** Auto-accept grounded answers on high-precision fields, queue the rest
    for review, and measure the reviewer time saved.
-3. **Validate on real scanned intake.** Run a labelled sample from an actual contract repository
-   to confirm the synthetic-scan results.
+2. **Validate on real scanned intake.** The test page collects right/wrong verdicts for this. Run
+   a sample from an actual contract repository to confirm the synthetic-scan results.
+3. **Fix Expiration Date.** The second pass didn't help it. Extracting the start date and term
+   length, then computing the end date in code, is the next thing to try.
+
+---
+
+## 12. Licence
+
+The code is released under the [MIT licence](LICENSE). CUAD is by The Atticus Project, licensed
+under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); it is downloaded by `make data`
+and not redistributed here.

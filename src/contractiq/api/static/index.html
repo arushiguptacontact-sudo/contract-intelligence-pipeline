@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>contractiq: test a contract</title>
+<link rel="icon" href="data:,">
+<style>
+:root{
+  --desk:#1f2f2b; --desk2:#2a3d38; --desk-line:#40564f; --on-desk:#e6eeea; --on-desk2:#a9bcb5;
+  --sheet:#f4f7f5; --card:#fff; --line:#d5deda; --ink:#14211d; --ink2:#52635d;
+  --mark:#ffe766; --ok:#176b43; --okbg:#dcf0e5; --bad:#a82f27; --badbg:#fae3e0; --warnbg:#fff3c9; --warn:#6b4e00;
+  --head:"Avenir Next Condensed","Arial Narrow","Roboto Condensed",sans-serif;
+  --body:"Avenir Next","Segoe UI","Helvetica Neue",sans-serif;
+  --quote:Charter,"Bitstream Charter","Iowan Old Style",Cambria,Georgia,serif;
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;height:100vh;display:flex;flex-direction:column;background:var(--desk);color:var(--ink);
+  font:15px/1.45 var(--body);color-scheme:light}
+button,select,input{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:3px solid #6fc3a0;outline-offset:2px}
+header{display:flex;flex-wrap:wrap;gap:10px 22px;align-items:center;padding:12px 22px;color:var(--on-desk)}
+header h1{font:600 22px/1 var(--head);margin:0 auto 0 0}
+header label{display:flex;gap:8px;align-items:center;font-size:13px;color:var(--on-desk2)}
+header select{background:var(--desk2);color:var(--on-desk);border:1px solid var(--desk-line);border-radius:4px;padding:5px 8px;max-width:250px}
+main{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr)}
+body.empty main{grid-template-columns:1fr}
+body.empty #record{display:none}
+#doc{min-height:0;padding:0 22px 22px;display:flex;flex-direction:column;gap:12px}
+#drop{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;text-align:center;
+  border:2px dashed var(--desk-line);border-radius:6px;color:var(--on-desk);padding:30px}
+#drop.over{border-color:var(--mark);background:var(--desk2)}
+#drop h2{font:600 clamp(30px,5vw,52px)/1.05 var(--head);margin:0;text-wrap:balance}
+#drop p{margin:0;max-width:52ch;color:var(--on-desk2)}
+.go{background:var(--mark);color:var(--ink);border:0;border-radius:4px;padding:11px 20px;font-weight:600}
+.go:hover{background:#fff0a0}
+.quiet{background:none;border:1px solid var(--desk-line);color:var(--on-desk);border-radius:4px;padding:6px 12px;font-size:13px}
+.quiet:hover{background:var(--desk2)}
+#bar{display:flex;gap:10px;align-items:center;color:var(--on-desk);font-size:13px}
+#bar b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-right:auto;font-weight:500}
+#view{flex:1;min-height:0;overflow:auto;background:var(--desk2);border-radius:4px}
+#view iframe{width:100%;height:100%;border:0;display:block;background:#fff}
+#view img{width:100%;display:block;margin-bottom:10px}
+#record{background:var(--sheet);min-height:0;overflow:auto;border-radius:8px 0 0 0}
+#wait,#fail{padding:48px 34px;max-width:60ch}
+#wait h2,#fail h2{font:600 30px/1.1 var(--head);margin:0 0 10px}
+#wait p,#fail p{margin:0 0 10px;color:var(--ink2)}
+#clock{font:600 56px/1 var(--head);font-variant-numeric:tabular-nums;margin:18px 0}
+.track{height:4px;background:var(--line);overflow:hidden}
+.track i{display:block;height:100%;width:30%;background:var(--ok);animation:slide 1.8s ease-in-out infinite alternate}
+@keyframes slide{to{transform:translateX(233%)}}
+#sum{padding:20px 26px 14px;border-bottom:1px solid var(--line);background:var(--card)}
+#facts{display:flex;flex-wrap:wrap;gap:6px 26px;margin:0}
+#facts div{min-width:0}
+#facts dt{font-size:12px;color:var(--ink2)}
+#facts dd{margin:0;font:600 20px/1.2 var(--head);font-variant-numeric:tabular-nums}
+.note{margin:12px 0 0;padding:8px 12px;background:var(--warnbg);color:var(--warn);border-radius:4px;font-size:14px}
+#tools{position:sticky;top:0;z-index:2;display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;background:var(--sheet);
+  padding:12px 26px;border-bottom:1px solid var(--line);font-size:14px}
+#tools input[type=search]{flex:1 1 150px;min-width:0;border:1px solid var(--line);background:var(--card);border-radius:4px;padding:6px 10px}
+#tools label{display:flex;gap:6px;align-items:center}
+#tools button{background:var(--card);border:1px solid var(--line);border-radius:4px;padding:6px 12px}
+#score{flex-basis:100%;color:var(--ink2);font-variant-numeric:tabular-nums}
+#rows{padding:0 26px 60px}
+#rows h3{font:600 19px/1 var(--head);margin:26px 0 6px}
+.row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 14px;padding:12px 0;border-top:1px solid var(--line)}
+.name{font-weight:600}
+.val{margin-left:8px;font-weight:400}
+.absent .name,.absent .val{color:var(--ink2);font-weight:400}
+.tag{display:inline-block;font-size:12px;padding:1px 7px;border-radius:3px;background:var(--warnbg);color:var(--warn);margin-left:8px;font-weight:500}
+.tag.bad{background:var(--badbg);color:var(--bad)}
+.body{grid-column:1/-1;min-width:0}
+blockquote{margin:6px 0 0;font:15.5px/1.55 var(--quote);overflow-wrap:anywhere}
+blockquote span{background:linear-gradient(transparent 12%,var(--mark) 12%,var(--mark) 88%,transparent 88%);box-decoration-break:clone;-webkit-box-decoration-break:clone;padding:0 3px}
+.why{margin:7px 0 0;font-size:14px;color:var(--ink2);max-width:75ch}
+.verdict{display:flex;gap:6px;align-self:start}
+.verdict button{border:1px solid var(--line);background:var(--card);border-radius:4px;padding:3px 10px;font-size:13px}
+.verdict button[aria-pressed=true].y{background:var(--okbg);border-color:var(--ok);color:var(--ok)}
+.verdict button[aria-pressed=true].n{background:var(--badbg);border-color:var(--bad);color:var(--bad)}
+@media(max-width:900px){body{height:auto;min-height:100vh}main{grid-template-columns:1fr}#record{border-radius:0;overflow:visible}
+  body:not(.empty) #view{height:55vh;flex:none}#rows,#sum,#tools{padding-left:16px;padding-right:16px}#doc{padding:0 16px 16px}}
+@media(prefers-reduced-motion:reduce){.track i{animation:none;width:100%}}
+</style>
+</head>
+<body class="empty">
+<header>
+  <h1>contractiq</h1>
+  <label>Read with <select id="parser"></select></label>
+  <label>Model <select id="model"></select></label>
+  <label><input type="checkbox" id="second" checked> Second pass on weak fields</label>
+</header>
+<main>
+  <section id="doc" aria-label="Document">
+    <div id="drop">
+      <h2>Drop a scanned contract here</h2>
+      <p>One PDF, or photos of the pages (JPG or PNG) in page order. <span id="limits"></span></p>
+      <button class="go" id="pick">Choose files</button>
+      <p>The contract is sent to the AI model provider through OpenRouter<span id="traced"></span>. Don't use confidential contracts unless you're allowed to share them.</p>
+    </div>
+    <div id="bar" hidden><b id="fname"></b><button class="quiet" id="again">Run again</button><button class="quiet" id="other">Choose another</button></div>
+    <div id="view" hidden></div>
+    <input type="file" id="file" accept=".pdf,.jpg,.jpeg,.png" multiple hidden>
+  </section>
+  <section id="record" aria-label="Extracted record" aria-live="polite">
+    <div id="wait" hidden><h2>Reading the contract</h2><p>Most contracts take one to three minutes. Scans take longest, because every page is read as an image.</p>
+      <div id="clock">0:00</div><div class="track"><i></i></div></div>
+    <div id="fail" hidden><h2>That didn't work</h2><p id="why"></p></div>
+    <div id="done" hidden>
+      <div id="sum"><dl id="facts"></dl><div id="notes"></div></div>
+      <div id="tools">
+        <input type="search" id="q" placeholder="Find a field or quote" aria-label="Find a field or quote">
+        <label><input type="checkbox" id="only"> Found only</label>
+        <button id="json">Download JSON</button>
+        <div id="score"></div>
+      </div>
+      <div id="rows"></div>
+    </div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const GROUPS = {entity:'Who and what', date:'Dates', duration:'Durations', jurisdiction:'Governing law', clause:'Clauses'};
+const PARSERS = {auto:'Automatic', pypdf:'Text layer (pypdf)', multimodal:'Page images (multimodal)', docling:'Docling OCR', llamaparse:'LlamaParse'};
+const STATUS = {valid_first_pass:'Valid first time', repaired:'Valid after repair', partial:'Some fields blanked'};
+let opts, files = [], result = null, verdicts = {}, urls = [], runNo = 0, timer;
+
+fetch('/options').then(r => r.json()).then(o => {
+  opts = o;
+  o.parsers.forEach(p => $('parser').add(new Option(PARSERS[p] || p, p)));
+  o.models.forEach(m => $('model').add(new Option(m.split('/').pop(), m)));
+  if (o.tracing) $('traced').textContent = ', and its text is logged to Arize';
+  $('limits').textContent = `Up to ${o.max_upload_mb} MB and ${o.max_pages} scanned pages.`;
+}).catch(() => { $('limits').textContent = 'The server is not responding. Reload the page once it is running.'; });
+
+const present = (f, v) => f.type === 'clause' ? v.present : f.key === 'parties' ? v.names.length > 0 : v.value != null || v.unit != null;
+function valueText(f, v) {
+  if (!present(f, v)) return 'Not found';
+  if (f.type === 'clause') return 'Yes';
+  if (f.key === 'parties') return v.names.join('; ');
+  if (f.type === 'duration') return v.unit === 'perpetual' ? 'Perpetual' : `${v.value} ${v.unit}`;
+  return v.value;
+}
+
+function preview() {
+  urls.forEach(URL.revokeObjectURL); urls = files.map(f => URL.createObjectURL(f));
+  $('view').replaceChildren(...(/\.pdf$/i.test(files[0].name)
+    ? [Object.assign(el('iframe'), {src: urls[0], title: 'Uploaded document'})]
+    : urls.map((u, i) => Object.assign(el('img'), {src: u, alt: `Page ${i + 1}`}))));
+  $('fname').textContent = files.length > 1 ? `${files.length} page images` : files[0].name;
+}
+const show = id => ['wait', 'fail', 'done'].forEach(x => $(x).hidden = x !== id);
+
+function choose(list) {
+  if (!list.length) return;
+  files = [...list].sort((a, b) => a.name.localeCompare(b.name, undefined, {numeric: true}));
+  document.body.classList.remove('empty');
+  $('drop').hidden = true; $('bar').hidden = $('view').hidden = false;
+  preview(); run();
+}
+
+async function run() {
+  const mine = ++runNo, t0 = Date.now();
+  show('wait'); $('again').disabled = true; clearInterval(timer);
+  const tick = () => { const s = Math.floor((Date.now() - t0) / 1000); $('clock').textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+  tick(); timer = setInterval(tick, 500);
+  const body = new FormData(); files.forEach(f => body.append('file', f));
+  const q = new URLSearchParams({parser: $('parser').value, model: $('model').value, second_pass: $('second').checked});
+  try {
+    const r = await fetch('/extract?' + q, {method: 'POST', body});
+    const d = await r.json().catch(() => ({detail: `The server returned an error (${r.status}).`}));
+    if (mine !== runNo) return;
+    if (!r.ok) throw Error(typeof d.detail === 'string' ? d.detail : 'The upload was not accepted.');
+    result = d; verdicts = {}; $('q').value = ''; render(); show('done');
+  } catch (e) {
+    if (mine !== runNo) return;
+    $('why').textContent = e instanceof TypeError ? 'Could not reach the server. Check that it is still running, then choose Run again.' : e.message;
+    show('fail');
+  } finally { if (mine === runNo) { clearInterval(timer); $('again').disabled = false; } }
+}
+
+function render() {
+  const d = result, found = opts.fields.filter(f => present(f, d.record[f.key])).length;
+  $('facts').replaceChildren(...[['Read with', PARSERS[d.parser_used] || d.parser_used], ['Pages', d.pages], ['Fields found', `${found} of ${opts.fields.length}`],
+    ['Schema check', STATUS[d.status] || d.status], ['Cost', '$' + d.cost_usd.toFixed(3)], ['Time', Math.round(d.latency_s) + ' s']]
+    .map(([k, v]) => { const x = el('div'); x.append(el('dt', '', k), el('dd', '', v)); return x; }));
+  const notes = [];
+  if (d.fallback_reason) notes.push(`This looks like a scan (${d.fallback_reason}), so the pages were read as images.`);
+  if (d.pages_total > d.pages) notes.push(`Only the first ${d.pages} of ${d.pages_total} pages were read. Clauses on later pages are missing.`);
+  if (d.validation_events.some(e => e.stage === 'second_pass_failed')) notes.push('The second pass failed, so the weak fields show first-pass answers.');
+  $('notes').replaceChildren(...notes.map(n => el('p', 'note', n)));
+  rows(); score();
+}
+
+function rows() {
+  const q = $('q').value.trim().toLowerCase(), out = [];
+  for (const [type, title] of Object.entries(GROUPS)) {
+    const list = opts.fields.filter(f => f.type === type).filter(f => {
+      const v = result.record[f.key];
+      return (!$('only').checked || present(f, v)) && (!q || (f.label + valueText(f, v) + v.excerpts.join(' ')).toLowerCase().includes(q));
+    });
+    if (!list.length) continue;
+    out.push(el('h3', '', title));
+    for (const f of list) out.push(row(f, result.record[f.key]));
+  }
+  $('rows').replaceChildren(...(out.length ? out : [el('p', 'why', 'No fields match.')]));
+}
+
+function row(f, v) {
+  const r = el('div', 'row' + (present(f, v) ? '' : ' absent')), head = el('div'), name = el('span', 'name', f.label);
+  name.title = f.description; head.append(name, el('span', 'val', valueText(f, v)));
+  if (f.weak) head.append(el('span', 'tag', 'Check this one'));
+  const bad = result.ungrounded_fields[f.key];
+  if (bad) head.append(el('span', 'tag bad', 'Quote not found in document'));
+  const vd = el('div', 'verdict');
+  for (const [cls, text, val] of [['y', 'Right', true], ['n', 'Wrong', false]]) {
+    const b = el('button', cls, text); b.setAttribute('aria-pressed', verdicts[f.key] === val); b.setAttribute('aria-label', `${f.label}: ${text}`);
+    b.onclick = () => judge(f.key, verdicts[f.key] === val ? null : val, vd); vd.append(b);
+  }
+  const body = el('div', 'body');
+  v.excerpts.forEach(x => { const b = el('blockquote'); b.append(el('span', '', x)); body.append(b); });
+  if (result.reasoning[f.key]) body.append(el('p', 'why', result.reasoning[f.key]));
+  r.append(head, vd, body); return r;
+}
+
+async function judge(field, correct, box) {
+  const old = verdicts[field], paint = () => [...box.children].forEach((b, i) => b.setAttribute('aria-pressed', verdicts[field] === (i === 0)));
+  verdicts[field] = correct; paint();
+  try {
+    const r = await fetch(`/documents/${result.run_id}/review`, {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({field, correct})});
+    if (!r.ok) throw 0;
+    score();
+  } catch { verdicts[field] = old; paint(); $('score').textContent = 'That verdict was not saved. Try again.'; }
+}
+async function score() {
+  const v = Object.values(verdicts).filter(x => x != null), ok = v.filter(Boolean).length;
+  let t = v.length ? `This document: ${ok} of ${v.length} checked fields right.` : 'Mark fields right or wrong to measure accuracy on your own scans.';
+  try { const a = await (await fetch('/reviews')).json();
+    if (a.documents > 1 || (a.documents && !v.length)) t += ` All uploads: ${a.correct} of ${a.checked} right across ${a.documents} document${a.documents > 1 ? 's' : ''}.`; } catch {}
+  $('score').textContent = t;
+}
+
+$('pick').onclick = $('other').onclick = () => { $('file').value = ''; $('file').click(); };
+$('file').onchange = e => choose(e.target.files);
+$('again').onclick = run; $('q').oninput = rows; $('only').onchange = rows;
+$('json').onclick = () => { const u = URL.createObjectURL(new Blob([JSON.stringify(result, null, 2)], {type: 'application/json'}));
+  Object.assign(el('a'), {href: u, download: `${result.doc_id}.json`}).click(); setTimeout(() => URL.revokeObjectURL(u), 1000); };
+addEventListener('dragover', e => { e.preventDefault(); $('drop').classList.add('over'); });
+addEventListener('dragleave', e => { if (!e.relatedTarget) $('drop').classList.remove('over'); });
+addEventListener('drop', e => { e.preventDefault(); $('drop').classList.remove('over'); choose(e.dataTransfer.files); });
+</script>
+</body>
+</html>
